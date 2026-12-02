@@ -382,7 +382,9 @@ def upgrade() -> None:
         DO $$
         BEGIN
             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'crm_app') THEN
-                CREATE ROLE crm_app LOGIN PASSWORD 'crm_app_dev_pass'
+                -- Created without login; `python -m src.core.db_bootstrap` enables login
+                -- and sets the password from CRM_APP_DB_PASSWORD.
+                CREATE ROLE crm_app NOLOGIN
                     NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
             END IF;
         END

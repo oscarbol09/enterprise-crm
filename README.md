@@ -36,7 +36,7 @@ The Copilot uses the model configured for the selected provider. Set GEMINI_MODE
 cp .env.example .env
 ```
 
-2. Build and start PostgreSQL (`pgvector:pg16`), Redis, FastAPI, and Next.js:
+2. Build and start PostgreSQL (`pgvector:pg16`), Redis, the one-shot `migrate` job (role bootstrap + `alembic upgrade head`), FastAPI, and Next.js:
 
 ```bash
 docker compose up -d --build
@@ -69,6 +69,7 @@ python -m venv .venv
 # Linux/macOS: source .venv/bin/activate
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
+python -m src.core.db_bootstrap   # creates/updates the crm_app role (needs MIGRATION_DATABASE_URL + CRM_APP_DB_PASSWORD)
 alembic upgrade head
 python -m src.core.seed
 uvicorn src.main:app --reload --port 8000
@@ -97,10 +98,12 @@ pip-audit --desc on
 pytest --cov=src --cov-report=term-missing --cov-fail-under=80
 ```
 
-To execute the live PostgreSQL Forced RLS & `pgvector` integration test (`tests/test_postgres_rls_integration.py`) locally instead of skipping it, point `TEST_POSTGRES_URL` at an initialized Postgres instance using the non-superuser `crm_app` role:
+To execute the live PostgreSQL tests (`tests/test_postgres_rls_integration.py` and `tests/test_postgres_schema_invariants.py`) locally instead of skipping them, migrate a database and point `TEST_POSTGRES_URL` at it using the non-superuser `crm_app` role. `TEST_MIGRATION_POSTGRES_URL` additionally enables the role-rotation test:
 
 ```bash
-TEST_POSTGRES_URL="postgresql+asyncpg://crm_app:crm_app_dev_pass@localhost:5432/crm_enterprise_db" pytest
+TEST_POSTGRES_URL="postgresql+asyncpg://crm_app:crm_app_dev_pass@localhost:5432/crm_enterprise_db" \
+TEST_MIGRATION_POSTGRES_URL="postgresql+asyncpg://crm_user:crm_secure_pass@localhost:5432/crm_enterprise_db" \
+CRM_APP_DB_PASSWORD="crm_app_dev_pass" pytest
 ```
 
 ### Frontend Checks
@@ -120,7 +123,7 @@ npm run build
 .
 ├── .github/workflows/ci.yml   # Gitleaks, Ruff/Mypy/Bandit/pip-audit/Pytest+Postgres RLS, Next/Vitest, Docker + Trivy
 ├── backend/
-│   ├── alembic/               # Schema migrations (0001_initial_crm_schema.py, 0002_b2b_graph_fx_and_analytics.py)
+│   ├── alembic/               # Schema migrations: the only source of truth for the database schema
 │   ├── src/
 │   │   ├── api/v1/            # auth, contacts, deals, accounts, communications, custom_fields, analytics, data_transfer, ai_copilot, llm_credentials, mcp
 │   │   ├── core/              # config, database (RLS), security (AES-GCM/bcrypt/JWT), logging, rate_limit
@@ -130,8 +133,6 @@ npm run build
 │   ├── tests/                 # Unit, property-based (Hypothesis), API, analytics/migration, and Postgres RLS integration tests
 │   ├── Dockerfile
 │   └── pyproject.toml
-├── database/
-│   └── schema.sql             # Canonical 22-table tenant-scoped DDL reference with pgvector HNSW, FORCE RLS, and crm_app grants
 ├── docs/
 │   └── ARCHITECTURE.md
 ├── frontend/

@@ -12,6 +12,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEV_JWT_PLACEHOLDER = "dev-only-jwt-secret-key-change-before-staging-or-prod-32bytes"
 _DEV_AES_PLACEHOLDER = "ZGV2LW9ubHktMzItYnl0ZS1hZXMta2V5LWNoYW5nZSE="
+_DEV_CRM_APP_PASSWORD = "crm_app_dev_pass"  # noqa: S105
 _KNOWN_WEAK_SECRETS = {
     _DEV_JWT_PLACEHOLDER,
     _DEV_AES_PLACEHOLDER,
@@ -35,6 +36,9 @@ class Settings(BaseSettings):
     # PostgreSQL Connection (asyncpg)
     DATABASE_URL: str = "postgresql+asyncpg://crm_app:crm_app_dev_pass@localhost:5432/crm_enterprise_db"
     MIGRATION_DATABASE_URL: str | None = None
+    # Password for the least-privilege runtime role `crm_app`. Applied by `src.core.db_bootstrap`
+    # before migrations run, so it never has to live in migration files or committed SQL.
+    CRM_APP_DB_PASSWORD: str | None = None
     DB_POOL_SIZE: int = 20
     DB_MAX_OVERFLOW: int = 10
     DB_POOL_TIMEOUT: int = 30
@@ -104,6 +108,10 @@ class Settings(BaseSettings):
                 raise ValueError("ALLOWED_HOSTS cannot contain wildcard '*' when allow_credentials=True")
             if self.ALLOW_OFFLINE_AI_STUB is True:
                 raise ValueError("ALLOW_OFFLINE_AI_STUB cannot be enabled in staging or production")
+            if self.CRM_APP_DB_PASSWORD in (None, "", _DEV_CRM_APP_PASSWORD):
+                raise ValueError(
+                    "CRM_APP_DB_PASSWORD must be set to a non-default value in staging or production"
+                )
 
         return self
 

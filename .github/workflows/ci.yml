@@ -91,20 +91,23 @@ jobs:
         working-directory: backend
         run: pip-audit --desc on
 
-      - name: Verify Alembic Migration & Raw Schema DDL on Postgres 16
+      - name: Provision runtime role and verify migration round-trip on Postgres 16
         working-directory: backend
         env:
-          PGPASSWORD: crm_secure_pass
           MIGRATION_DATABASE_URL: postgresql+asyncpg://crm_user:crm_secure_pass@localhost:5432/crm_enterprise_db
+          CRM_APP_DB_PASSWORD: crm_app_ci_pass
         run: |
+          python -m src.core.db_bootstrap
           alembic upgrade head
-          psql -h localhost -U crm_user -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE crm_schema_check;"
-          psql -h localhost -U crm_user -d crm_schema_check -v ON_ERROR_STOP=1 -f ../database/schema.sql
+          alembic downgrade base
+          alembic upgrade head
 
-      - name: Run Pytest Suite + Forced RLS & pgvector Integration Tests
+      - name: Run Pytest Suite + Forced RLS, schema invariants & pgvector integration tests
         working-directory: backend
         env:
-          TEST_POSTGRES_URL: postgresql+asyncpg://crm_app:crm_app_dev_pass@localhost:5432/crm_enterprise_db
+          TEST_POSTGRES_URL: postgresql+asyncpg://crm_app:crm_app_ci_pass@localhost:5432/crm_enterprise_db
+          TEST_MIGRATION_POSTGRES_URL: postgresql+asyncpg://crm_user:crm_secure_pass@localhost:5432/crm_enterprise_db
+          CRM_APP_DB_PASSWORD: crm_app_ci_pass
           REDIS_URL: redis://localhost:6379/0
         run: pytest --cov=src --cov-report=term-missing --cov-fail-under=80
 
