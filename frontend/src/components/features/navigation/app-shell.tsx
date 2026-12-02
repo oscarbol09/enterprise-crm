@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../../../lib/auth-context";
 import { CommandPalette } from "./command-palette";
+import { isAiCopilotEnabled } from "../../../lib/features";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -68,8 +69,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { name: "Contactos", href: "/contacts", icon: Users },
     { name: "Empresas", href: "/accounts", icon: Building2 },
     { name: "Tareas", href: "/tasks", icon: CheckSquare },
-    { name: "Revisión IA", href: "/ai", icon: ClipboardCheck },
-    { name: "Claves API", href: "/settings/llm-credentials", icon: KeyRound },
+    ...(isAiCopilotEnabled()
+      ? [
+          { name: "Revisión IA", href: "/ai", icon: ClipboardCheck },
+          { name: "Claves API", href: "/settings/llm-credentials", icon: KeyRound },
+        ]
+      : []),
   ];
 
   const handleNavigate = (path: string) => {

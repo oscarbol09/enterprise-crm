@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     # CORS & Security
     ALLOWED_HOSTS: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
+    # AI copilot and BYOK credential vault. Off by default: the routes are not mounted and the
+    # optional `litellm` dependency (requirements-ai.txt) does not need to be installed.
+    FEATURE_AI_COPILOT: bool = False
+
     # AI Model Providers & Offline Stub Policy
     GEMINI_API_KEY: str | None = None
     ANTHROPIC_API_KEY: str | None = None

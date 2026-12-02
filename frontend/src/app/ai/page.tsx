@@ -30,6 +30,8 @@ import {
 import { useAuth } from "../../lib/auth-context";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { FeatureDisabledNotice } from "../../components/features/settings/feature-disabled-notice";
+import { isAiCopilotEnabled } from "../../lib/features";
 
 function AICopilotWorkspaceContent() {
   const searchParams = useSearchParams();
@@ -527,6 +529,14 @@ function AICopilotWorkspaceContent() {
 }
 
 export default function AICopilotPage() {
+  if (!isAiCopilotEnabled()) {
+    return (
+      <FeatureDisabledNotice
+        title="Copiloto de IA desactivado"
+        description="Esta instalación no tiene habilitado el copiloto. Un administrador puede activarlo con FEATURE_AI_COPILOT y NEXT_PUBLIC_FEATURE_AI_COPILOT."
+      />
+    );
+  }
   return (
     <Suspense
       fallback={<div className="p-6 text-xs text-muted-foreground">Cargando Copilot IA...</div>}
