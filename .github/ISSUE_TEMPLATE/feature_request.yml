@@ -26,5 +26,5 @@ body:
       options:
         - label: This does not weaken tenant isolation (RLS), the BYOK vault, or the human approval step for AI actions.
           required: true
-        - label: I understand this project is released under a noncommercial license.
+        - label: I understand this project is dual-licensed under AGPL-3.0-only and a commercial license.
           required: true
