@@ -5,9 +5,9 @@ Strict JSON Validation, Zero-I/O DB Transaction Discipline, and Human-in-the-Loo
 
 import hashlib
 import json
-import re
 import time
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 import litellm
@@ -35,9 +35,6 @@ logger = structlog.get_logger(__name__)
 litellm.telemetry = False
 litellm.drop_params = True
 
-_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
-
-
 class AIProviderError(RuntimeError):
     """Raised when one or more configured LLM providers fail during invocation."""
 
@@ -46,32 +43,56 @@ class AIConfigurationError(RuntimeError):
     """Raised when no LLM provider key is configured and offline stub mode is disabled."""
 
 
+_JSON_DECODER = json.JSONDecoder()
+# Bounds the work spent on a hostile or runaway reply; real replies hold one or two objects.
+_MAX_JSON_OBJECTS_SCANNED = 20
+
+
+def _iter_json_objects(text: str) -> Iterator[dict[str, Any]]:
+    """
+    Yields every top-level JSON object embedded in `text`, left to right.
+
+    Replies wrap the object in Markdown blocks or prose, so instead of stripping known wrappers
+    the scan tries to decode an object at each `{`. A successful decode resumes after the
+    object, which keeps nested braces and braces inside string values from being re-read.
+    """
+    position = 0
+    scanned = 0
+    while scanned < _MAX_JSON_OBJECTS_SCANNED:
+        start = text.find("{", position)
+        if start == -1:
+            return
+        try:
+            value, end = _JSON_DECODER.raw_decode(text, start)
+        except json.JSONDecodeError:
+            position = start + 1
+            continue
+        scanned += 1
+        position = end
+        if isinstance(value, dict):
+            yield value
+
+
 def parse_llm_analysis_json(raw_content: str) -> LLMAnalysisOutput:
     """
-    Extracts plain or fenced JSON and strictly validates it against LLMAnalysisOutput.
+    Returns the first JSON object in a provider reply that satisfies `LLMAnalysisOutput`.
+    Raises `AIProviderError` for empty replies, replies without JSON, or objects that never
+    match the contract (reporting the last validation error, which names the offending field).
     """
-    content = (raw_content or "").strip()
-    if not content:
+    text = (raw_content or "").strip()
+    if not text:
         raise AIProviderError("LLM returned an empty response payload.")
 
-    candidates = [content]
-    candidates.extend(match.group(1).strip() for match in _CODE_FENCE_RE.finditer(content))
-    schema_error: ValidationError | None = None
-    for candidate in candidates:
-        if not candidate:
-            continue
+    last_error: ValidationError | None = None
+    for candidate in _iter_json_objects(text):
         try:
-            raw_obj = json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-        try:
-            return LLMAnalysisOutput.model_validate(raw_obj)
+            return LLMAnalysisOutput.model_validate(candidate)
         except ValidationError as exc:
-            schema_error = exc
+            last_error = exc
 
-    if schema_error is not None:
-        raise AIProviderError(f"LLM output failed schema validation: {schema_error}") from schema_error
-    raise AIProviderError("LLM output failed schema validation: no valid JSON object found.")
+    if last_error is not None:
+        raise AIProviderError(f"LLM output failed schema validation: {last_error}") from last_error
+    raise AIProviderError("LLM output failed schema validation: the reply contains no JSON object.")
 
 
 class MultiModelRouter:
@@ -90,15 +111,20 @@ class MultiModelRouter:
             return [preferred_provider] + [p for p in all_providers if p != preferred_provider]
         return all_providers
 
-    @staticmethod
-    def _model_for_provider(provider: str) -> str:
-        if provider == "gemini":
-            return settings.GEMINI_MODEL
-        if provider == "claude":
-            return settings.ANTHROPIC_MODEL
-        if provider == "openai":
-            return settings.OPENAI_MODEL
-        return "gemini/gemini-2.0-flash"
+    # Provider name -> Settings attribute holding its LiteLLM model id. Looked up per call so
+    # environment overrides (and test monkeypatching) apply without re-importing the module.
+    _MODEL_SETTING_BY_PROVIDER = {
+        "gemini": "GEMINI_MODEL",
+        "claude": "ANTHROPIC_MODEL",
+        "openai": "OPENAI_MODEL",
+    }
+
+    @classmethod
+    def model_for(cls, provider: str) -> str:
+        setting_name = cls._MODEL_SETTING_BY_PROVIDER.get(provider)
+        if setting_name is None:
+            raise AIConfigurationError(f"Unsupported LLM provider '{provider}'.")
+        return str(getattr(settings, setting_name))
 
     @classmethod
     async def resolve_provider_key(
@@ -244,7 +270,7 @@ class MultiModelRouter:
         user_message: str,
         temperature: float,
     ) -> dict[str, Any]:
-        model = cls._model_for_provider(provider)
+        model = cls.model_for(provider)
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_message},

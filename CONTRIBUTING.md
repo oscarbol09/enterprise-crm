@@ -6,7 +6,7 @@ By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md). 
 
 ## Licensing of Contributions
 
-The project is released under the [PolyForm Noncommercial License 1.0.0](LICENSE). By opening a pull request you confirm that you wrote the change (or have the right to submit it) and that it may be distributed under that license. The maintainer may also offer the project, including your contribution, under separate commercial terms.
+The project is dual-licensed: publicly under the [GNU AGPL v3.0 only](LICENSE) and privately under commercial terms (see [LICENSING.md](LICENSING.md)). By opening a pull request you confirm that you wrote the change (or have the right to submit it), that it may be distributed under `AGPL-3.0-only`, and that you grant the maintainer a perpetual, worldwide, non-exclusive, royalty-free license to also distribute your contribution under other license terms, including commercial ones. You keep the copyright to your work.
 
 If that is not acceptable to you, please do not submit code.
 
