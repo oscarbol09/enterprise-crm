@@ -9,6 +9,7 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 - Role, team and active status are read from the database on each request, so demotions and deactivations apply to tokens already issued.
 - Login is rate-limited per account (10 attempts / 15 min) in addition to per IP; copilot limits are per user. `FORWARDED_ALLOW_IPS` is documented for deployments behind a proxy.
 - The `crm_app` database password is no longer committed: `python -m src.core.db_bootstrap` provisions and rotates it from `CRM_APP_DB_PASSWORD`, which must be non-default in staging/production.
+- Frontend dev dependency `cross-spawn` updated to 7.1.2 for GHSA-ghv9-86vm-4v8m (command injection on Windows when spawning batch files).
 
 ### Changed
 - Alembic is the only schema source. `database/schema.sql` was removed and Docker Compose runs a one-shot `migrate` service (`db_bootstrap` + `alembic upgrade head`) before the backend starts.
