@@ -25,7 +25,7 @@ Requirements: Python 3.12+, Node.js 22+, and optionally Docker with PostgreSQL 1
 cd backend
 python -m venv .venv
 # Windows: .\.venv\Scripts\Activate.ps1   |  Linux/macOS: source .venv/bin/activate
-pip install -r requirements-dev.txt
+pip install --require-hashes -r requirements.txt -r requirements-ai.txt -r requirements-dev.txt
 
 # Frontend
 cd ../frontend
@@ -33,6 +33,8 @@ npm ci
 ```
 
 The full stack can also be started with `docker compose up -d --build` (see the README).
+
+Backend dependencies are declared in `requirements*.in` and locked with hashes in `requirements*.txt`. After changing an `.in` file, regenerate its lock with the `uv pip compile` command written at the top of that file and commit both.
 
 ## Checks That Must Pass
 
@@ -58,7 +60,7 @@ npm run test:coverage
 npm run build
 ```
 
-Without `TEST_POSTGRES_URL`, `tests/test_postgres_rls_integration.py` is skipped locally and only runs in CI. If you touch migrations or anything that relies on RLS, run it against a real PostgreSQL 16 instance with the `crm_app` role (see the README) instead of relying on the skip.
+Without `TEST_POSTGRES_URL`, the PostgreSQL tests (`test_postgres_rls_integration.py`, `test_postgres_schema_invariants.py`) are skipped locally and only run in CI. If you touch migrations or anything that relies on RLS, run it against a real PostgreSQL 16 instance with the `crm_app` role (see the README) instead of relying on the skip.
 
 ## Project Rules
 

@@ -18,15 +18,15 @@ This repository demonstrates an isolated reference architecture combining:
 | :--- | :--- | :--- |
 | API & Domain | FastAPI, Python 3.12, SQLAlchemy 2 Async, Pydantic v2 | Auth + refresh rotation, hierarchical RBAC (`admin`, `sales_manager`, `sales_rep`, `readonly`), multi-entity B2B graph (`accounts`, `contacts`, `deals`, `company_affiliations`, `deal_participants`), dynamic custom fields (`min_stage_position` + `X-Stage-Gate-Fields`), multi-currency FX locking, bundled CSV import + atomic batch rollback, pipeline snapshots & waterfall bridge, Win/Loss analytics, RFC 5322 email sync, HITL queue, MCP endpoints |
 | Persistence | PostgreSQL 16 + `pgvector` + Alembic | 22 tenant-scoped tables with `FORCE ROW LEVEL SECURITY`, SCD Type 2 `deal_stage_history`, `pipeline_snapshots`, `import_batches`, `entity_audit_logs`, HNSW cosine index (`vector(768)`), `SECURITY DEFINER` pre-auth lookup helpers, transactional `outbox_events` (`SKIP LOCKED`) |
-| Caching & Rate Limits | Redis 7 | Sliding-window rate limiting on auth and AI endpoints with in-memory fallback |
+| Caching & Rate Limits | Redis 7 | Sliding-window rate limiting per IP, per login account and per user, with in-memory fallback |
 | Web Client | Next.js 16.4 (App Router), React 19, Tailwind CSS, IBM Plex | In-memory access token with single silent refresh retry (`httpOnly` cookie), Kanban (HTML5 DnD + inline 1-field Stage-Gate popover + structured Closed-Lost taxonomy) + High-Density Data Grid (`DealDataGrid` with `j`/`k`/`Space` keyboard row navigation, inline editing & USD FX normalization), Slide-over `DealPeekDrawer` with Omnibox slash commands & Rep Playbooks, Executive `/reports` dashboard (Forecast, Waterfall Bridge, Win/Loss Matrix, Risk Radar with Ghosting detection, Attribution), Dry-Run Bundled CSV Importer with 1-click Batch Rollback & Safe CSV Exports, Command Palette (`Ctrl/Cmd+K` live search + `C`/`D`/`/`), `/accounts`, `/tasks`, `/ai`, `/settings/llm-credentials`, Stone & Pine light/dark palette |
-| Verification & CI | Pytest + Hypothesis + Vitest + MSW + Trivy + Gitleaks | 89%+ backend coverage locally (48 tests, SQLite + FakeRedis), live Postgres Forced RLS integration test in CI, 82%+ frontend statement / 84%+ line coverage (34 tests) |
+| Verification & CI | Pytest + Hypothesis + Vitest + MSW + Trivy + Gitleaks | ~90% backend coverage (76 tests on SQLite + FakeRedis, plus 5 PostgreSQL tests for forced RLS, schema invariants and role provisioning), migration upgrade/downgrade round trip in CI, ~82% frontend statement coverage (35 tests), offline `next build` |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for sequence diagrams, database policies, and failure boundaries.
 
 ## LLM Model Selection
 
-The Copilot uses the model configured for the selected provider. Set GEMINI_MODEL, ANTHROPIC_MODEL, or OPENAI_MODEL in the backend environment to override the defaults shown in .env.example. These model settings apply to both tenant BYOK credentials and global provider keys.
+The copilot is off by default. To enable it set `FEATURE_AI_COPILOT=true` (backend, which also makes Docker install `requirements-ai.txt`) and `NEXT_PUBLIC_FEATURE_AI_COPILOT=true` (frontend build). The Copilot uses the model configured for the selected provider. Set GEMINI_MODEL, ANTHROPIC_MODEL, or OPENAI_MODEL in the backend environment to override the defaults shown in .env.example. These model settings apply to both tenant BYOK credentials and global provider keys.
 
 ## Quickstart (Docker Compose)
 
@@ -57,6 +57,22 @@ Endpoints:
 - Backend API & Swagger UI (non-production): `http://localhost:8000/docs`
 - Healthcheck: `http://localhost:8000/health`
 
+## Deploying (Railway or any container platform)
+
+Each platform needs the same four pieces; Railway is used as the example.
+
+1. **PostgreSQL 16 with `pgvector`.** Provision it and set `MIGRATION_DATABASE_URL` to the owner/superuser connection string (`postgresql+asyncpg://...`).
+2. **Backend service** from `backend/Dockerfile` with:
+   - `ENVIRONMENT=production`, strong `JWT_SECRET_KEY`, `APPLICATION_ENCRYPTION_KEY_B64`, `CRM_APP_DB_PASSWORD`;
+   - `DATABASE_URL` pointing at the same database as user `crm_app` with that password;
+   - `ALLOWED_HOSTS` with the frontend origin, `REDIS_URL` if you add Redis, and `FORWARDED_ALLOW_IPS="*"` because traffic only reaches the container through the platform proxy;
+   - pre-deploy command: `python -m src.core.db_bootstrap && alembic upgrade head`;
+   - health check path: `/health/ready`.
+3. **Frontend service** from `frontend/Dockerfile`, with build argument `NEXT_PUBLIC_API_URL` set to the public backend URL.
+4. **Same site for both services** (for example `app.example.com` and `api.example.com`), so the `httpOnly` refresh cookie survives page reloads.
+
+The backend refuses to start in `staging`/`production` with any of the development defaults.
+
 ## Local Development Setup
 
 ### Backend (`backend/`)
@@ -68,7 +84,7 @@ cd backend
 python -m venv .venv
 # Linux/macOS: source .venv/bin/activate
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
-pip install -r requirements-dev.txt
+pip install --require-hashes -r requirements.txt -r requirements-ai.txt -r requirements-dev.txt
 python -m src.core.db_bootstrap   # creates/updates the crm_app role (needs MIGRATION_DATABASE_URL + CRM_APP_DB_PASSWORD)
 alembic upgrade head
 python -m src.core.seed
@@ -150,9 +166,12 @@ npm run build
 ## Known Limitations & Trade-offs
 
 - **Offline / Deterministic Vector Embeddings**: `embedding_service.py` generates deterministic normalized 768-dimensional vectors derived via cryptographic hashing (`SHA-256` token projection) rather than calling a remote embedding endpoint on every contact write. This guarantees zero external API failures during CI, offline local development, and bulk seeding, while exercising the real PostgreSQL `pgvector` HNSW cosine operator (`<=>`). Production deployments seeking semantic synonym recall should swap `compute_deterministic_embedding()` for a batched provider call in the Outbox worker.
+- **AI Copilot Disabled by Default**: The copilot, BYOK vault and their screens are behind `FEATURE_AI_COPILOT` while the core CRM flows mature. Semantic search for scoped users filters hits after the vector query, so it can return fewer than `limit` results and omits interaction notes.
+- **Rate-Limit Fallback Is Per Process**: When Redis is unreachable each Uvicorn worker keeps its own counters, so the effective limit is multiplied by the worker count until Redis returns (`/health/ready` reports `degraded`).
+- **In-Memory Analytics and Timelines**: Forecast, funnel, attribution and win/loss endpoints load the scoped deals into Python and aggregate there, and interaction timelines sort in memory. This is exact but will need SQL aggregation once tenants hold tens of thousands of deals.
 - **Outbox Worker Execution**: Domain events are recorded atomically in `outbox_events` and claimed via `SELECT ... FOR UPDATE SKIP LOCKED` in `outbox_service.py`, ready to be invoked by a scheduled worker or webhook dispatcher; no separate background scheduler daemon is spawned inside the web worker containers.
 - **Session Persistence on Page Reload**: Access tokens are kept strictly in JavaScript memory (mitigating XSS exfiltration of bearer tokens via `localStorage`), paired with an `httpOnly` refresh cookie (`Path=/api/v1/auth`). In cross-origin local development (`localhost:3000` -> `localhost:8000`) or browsers blocking third-party cookies in production, both origin hosts should share a parent site behind a reverse proxy or BFF.
-- **SQLite vs. PostgreSQL Parity in Local Runs**: When `TEST_POSTGRES_URL` is unset, `tests/test_postgres_rls_integration.py` is skipped cleanly because SQLite lacks PostgreSQL RLS and `pgvector` operators; full Forced RLS verification executes inside GitHub Actions against `pgvector/pgvector:pg16`.
+- **SQLite vs. PostgreSQL Parity in Local Runs**: When `TEST_POSTGRES_URL` is unset, the PostgreSQL tests (`test_postgres_rls_integration.py`, `test_postgres_schema_invariants.py`) are skipped cleanly because SQLite lacks PostgreSQL RLS and `pgvector` operators; full Forced RLS verification executes inside GitHub Actions against `pgvector/pgvector:pg16`.
 - **Static Reference FX Table**: `currency_service.py` ships with deterministic fallback USD conversion rates (`USD`, `EUR`, `GBP`, `MXN`, `COP`, `BRL`, `CAD`) when callers do not pass an explicit `exchange_rate_to_usd`. Closed deals lock their FX rate permanently (`409 Conflict` on mutation), but live daily treasury feed ingestion (e.g., ECB/OpenExchangeRates) must be wired in production deployments requiring automated spot updates.
 
 ## Contributing, Security & License
