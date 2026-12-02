@@ -58,6 +58,8 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      args:
+        INSTALL_AI_EXTRAS: ${FEATURE_AI_COPILOT:-false}
     container_name: crm-backend
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-development}

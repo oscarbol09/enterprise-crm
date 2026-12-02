@@ -1,0 +1,13 @@
+# Direct dependencies. Edit this file, then regenerate the lock:
+#   uv pip compile requirements-dev.in --universal --python-version 3.12 --generate-hashes -c requirements.txt -c requirements-ai.txt -o requirements-dev.txt
+pytest>=8.3.4
+pytest-asyncio>=0.24.0
+pytest-cov>=6.0.0
+aiosqlite>=0.22.1
+fakeredis>=2.26.0
+respx>=0.22.0
+hypothesis>=6.170.15
+ruff>=0.8.0
+mypy>=1.13.0
+bandit>=1.8.0
+pip-audit>=2.7.0

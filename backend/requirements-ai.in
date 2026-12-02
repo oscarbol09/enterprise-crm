@@ -1,0 +1,4 @@
+# Direct dependencies. Edit this file, then regenerate the lock:
+#   uv pip compile requirements-ai.in --universal --python-version 3.12 --generate-hashes -c requirements.txt -o requirements-ai.txt
+# Only needed when FEATURE_AI_COPILOT=true.
+litellm>=1.109.1
