@@ -5,12 +5,14 @@ Distributed Sliding-Window Rate Limiting via Redis (with graceful in-memory fall
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
+from typing import Literal
 
 import structlog
 from fastapi import HTTPException, Request, status
 from redis.asyncio import Redis
 
 from src.core.config import settings
+from src.core.security import decode_access_token
 
 logger = structlog.get_logger(__name__)
 
@@ -59,32 +61,58 @@ def _check_memory_window(key: str, limit: int, window_seconds: int) -> bool:
     return len(bucket) <= limit
 
 
-def rate_limit(scope: str, limit: int, window_seconds: int = 60) -> Callable:
-    """FastAPI dependency factory enforcing sliding-window limits per client IP and scope."""
+def _client_identity(request: Request, per: Literal["ip", "user"]) -> str:
+    """
+    Resolves the bucket owner. Behind a reverse proxy the client IP is only correct when uvicorn
+    trusts the proxy (FORWARDED_ALLOW_IPS); otherwise every caller shares the proxy address.
+    Authenticated endpoints therefore key by user id, falling back to IP for bad tokens.
+    """
+    if per == "user":
+        auth_header = request.headers.get("authorization", "")
+        scheme, _, token = auth_header.partition(" ")
+        if scheme.lower() == "bearer" and token:
+            try:
+                return f"user:{decode_access_token(token)['sub']}"
+            except (ValueError, KeyError):
+                pass  # invalid tokens are rejected later by the auth dependency; limit them by IP
+    return f"ip:{request.client.host if request.client else 'unknown'}"
+
+
+async def enforce_rate_limit(scope: str, identity: str, limit: int, window_seconds: int = 60) -> None:
+    """Counts one hit for `identity` in `scope` and raises 429 once the sliding window is full."""
+    if not settings.RATE_LIMIT_ENABLED:
+        return
+
+    key = f"rl:{scope}:{identity}"
+    client = get_redis_client()
+
+    if client is not None:
+        try:
+            allowed = await _check_redis_window(client, key, limit, window_seconds)
+        except Exception as exc:
+            logger.warning("Redis rate limiter unavailable, falling back to local memory", error=str(exc))
+            allowed = _check_memory_window(key, limit, window_seconds)
+    else:
+        allowed = _check_memory_window(key, limit, window_seconds)
+
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Rate limit exceeded for {scope}. Retry after {window_seconds} seconds.",
+            headers={"Retry-After": str(window_seconds)},
+        )
+
+
+def rate_limit(
+    scope: str,
+    limit: int,
+    window_seconds: int = 60,
+    *,
+    per: Literal["ip", "user"] = "ip",
+) -> Callable:
+    """FastAPI dependency factory enforcing sliding-window limits per client IP or per user."""
 
     async def dependency(request: Request) -> None:
-        if not settings.RATE_LIMIT_ENABLED:
-            return
-
-        client_ip = request.client.host if request.client else "unknown"
-        key = f"rl:{scope}:{client_ip}"
-        client = get_redis_client()
-
-        allowed = True
-        if client is not None:
-            try:
-                allowed = await _check_redis_window(client, key, limit, window_seconds)
-            except Exception as exc:
-                logger.warning("Redis rate limiter unavailable, falling back to local memory", error=str(exc))
-                allowed = _check_memory_window(key, limit, window_seconds)
-        else:
-            allowed = _check_memory_window(key, limit, window_seconds)
-
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Rate limit exceeded for {scope}. Retry after {window_seconds} seconds.",
-                headers={"Retry-After": str(window_seconds)},
-            )
+        await enforce_rate_limit(scope, _client_identity(request, per), limit, window_seconds)
 
     return dependency

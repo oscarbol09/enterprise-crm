@@ -60,7 +60,7 @@ router = APIRouter(prefix="/ai", tags=["AI Agent Copilot & HITL"])
     "/copilot/summarize-interaction",
     response_model=InteractionSummarizeResponse,
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(rate_limit("ai_copilot", limit=30, window_seconds=60))],
+    dependencies=[Depends(rate_limit("ai_copilot", limit=30, window_seconds=60, per="user"))],
     summary="Summarize CRM interaction notes with prompt hardening and HITL proposals",
 )
 async def summarize_interaction(
