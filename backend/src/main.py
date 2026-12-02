@@ -10,11 +10,13 @@ import structlog
 from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
 from src.api.v1.router import api_v1_router
+from src.core import database
 from src.core.config import settings
-from src.core.database import engine
 from src.core.logging import configure_logging
+from src.core.rate_limit import get_redis_client
 
 configure_logging()
 logger = structlog.get_logger(__name__)
@@ -25,7 +27,7 @@ async def lifespan(app: FastAPI):
     logger.info("Starting up Enterprise CRM Engine", environment=settings.ENVIRONMENT)
     yield
     logger.info("Shutting down Enterprise CRM Engine")
-    await engine.dispose()
+    await database.engine.dispose()
 
 
 app = FastAPI(
@@ -85,5 +87,43 @@ app.include_router(api_v1_router, prefix=settings.API_V1_STR)
 
 
 @app.get("/health", tags=["Health"])
+@app.get("/health/live", tags=["Health"])
 async def health_check():
+    """Liveness: the process is up and serving requests. Never touches dependencies."""
     return {"status": "healthy", "service": settings.PROJECT_NAME, "version": "1.0.0"}
+
+
+@app.get("/health/ready", tags=["Health"])
+async def readiness_check():
+    """
+    Readiness: PostgreSQL must answer, otherwise the instance should get no traffic (503).
+    Redis only backs rate limiting, which falls back to process memory, so an outage there
+    reports `degraded` but keeps the instance in rotation.
+    """
+    checks: dict[str, str] = {}
+    try:
+        async with database.engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        checks["database"] = "ok"
+    except Exception as exc:
+        logger.error("Readiness check failed: database unreachable", error=str(exc))
+        checks["database"] = "unavailable"
+
+    redis_client = get_redis_client()
+    if redis_client is None:
+        checks["redis"] = "disabled"
+    else:
+        try:
+            await redis_client.ping()
+            checks["redis"] = "ok"
+        except Exception as exc:
+            logger.warning("Readiness check: redis unreachable, rate limiting uses memory", error=str(exc))
+            checks["redis"] = "unavailable"
+
+    if checks["database"] != "ok":
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"status": "unavailable", "checks": checks},
+        )
+    overall = "ready" if checks["redis"] in ("ok", "disabled") else "degraded"
+    return {"status": overall, "checks": checks}
