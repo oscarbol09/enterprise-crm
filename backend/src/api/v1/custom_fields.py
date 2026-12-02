@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.dependencies import get_current_user, get_tenant_db, require_roles
+from src.core.dependencies import get_tenant_db, get_verified_user, require_roles
 from src.models.entities import CustomFieldDefinition, EntityAuditLog, Interaction, OutboxEvent
 from src.schemas.crm import (
     AuthenticatedUser,
@@ -38,7 +38,7 @@ _WRITE_ROLES = ["admin", "sales_manager", "sales_rep"]
 )
 async def list_custom_field_definitions(
     entity_type: str | None = Query(default=None, pattern="^(account|contact|deal)$"),
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     stmt = select(CustomFieldDefinition).where(CustomFieldDefinition.tenant_id == current_user.tenant_id)

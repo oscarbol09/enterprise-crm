@@ -18,6 +18,9 @@ import {
 
 import { Contact, Deal } from "../../../types/crm";
 import { fetchContacts, fetchDeals } from "../../../lib/api-client";
+import { isAiCopilotEnabled } from "../../../lib/features";
+
+const AI_COMMAND_IDS = new Set(["ai-summarize", "nav-byok"]);
 
 interface CommandItem {
   id: string;
@@ -130,8 +133,8 @@ export function CommandPalette({
     }
   }, [isOpen]);
 
-  const commands: CommandItem[] = useMemo(
-    () => [
+  const commands: CommandItem[] = useMemo(() => {
+    const all: CommandItem[] = [
       {
         id: "create-contact",
         category: "Acciones Rápidas",
@@ -233,9 +236,9 @@ export function CommandPalette({
           handleClose();
         },
       },
-    ],
-    [onNavigate, handleClose]
-  );
+    ];
+    return all.filter((command) => isAiCopilotEnabled() || !AI_COMMAND_IDS.has(command.id));
+  }, [onNavigate, handleClose]);
 
   useEffect(() => {
     if (!isOpen || !authToken || query.trim().length < 2) {

@@ -36,6 +36,7 @@ import {
 } from "../../../lib/api-client";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
+import { isAiCopilotEnabled } from "../../../lib/features";
 
 interface DealPeekDrawerProps {
   deal: Deal | null;
@@ -402,17 +403,19 @@ export function DealPeekDrawer({
             />
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={handleRunInPlaceCopilot}
-                  isLoading={isRunningCopilot}
-                  className="h-7 text-[11px] gap-1.5"
-                >
-                  <Terminal className="h-3 w-3" />
-                  <span>Extraer resumen y pasos</span>
-                </Button>
+                {isAiCopilotEnabled() && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleRunInPlaceCopilot}
+                    isLoading={isRunningCopilot}
+                    className="h-7 text-[11px] gap-1.5"
+                  >
+                    <Terminal className="h-3 w-3" />
+                    <span>Extraer resumen y pasos</span>
+                  </Button>
+                )}
 
                 <Button
                   type="button"

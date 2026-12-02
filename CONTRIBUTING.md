@@ -25,7 +25,7 @@ Requirements: Python 3.12+, Node.js 22+, and optionally Docker with PostgreSQL 1
 cd backend
 python -m venv .venv
 # Windows: .\.venv\Scripts\Activate.ps1   |  Linux/macOS: source .venv/bin/activate
-pip install -r requirements-dev.txt
+pip install --require-hashes -r requirements.txt -r requirements-ai.txt -r requirements-dev.txt
 
 # Frontend
 cd ../frontend
@@ -33,6 +33,8 @@ npm ci
 ```
 
 The full stack can also be started with `docker compose up -d --build` (see the README).
+
+Backend dependencies are declared in `requirements*.in` and locked with hashes in `requirements*.txt`. After changing an `.in` file, regenerate its lock with the `uv pip compile` command written at the top of that file and commit both.
 
 ## Checks That Must Pass
 
@@ -58,13 +60,13 @@ npm run test:coverage
 npm run build
 ```
 
-Without `TEST_POSTGRES_URL`, `tests/test_postgres_rls_integration.py` is skipped locally and only runs in CI. If you touch `database/schema.sql`, migrations, or anything that relies on RLS, run it against a real PostgreSQL 16 instance with the `crm_app` role (see the README) instead of relying on the skip.
+Without `TEST_POSTGRES_URL`, the PostgreSQL tests (`test_postgres_rls_integration.py`, `test_postgres_schema_invariants.py`) are skipped locally and only run in CI. If you touch migrations or anything that relies on RLS, run it against a real PostgreSQL 16 instance with the `crm_app` role (see the README) instead of relying on the skip.
 
 ## Project Rules
 
 These are the rules reviewers will check:
 
-1. **Tenant isolation is not optional.** Every new tenant-owned table needs `tenant_id`, `ENABLE` and `FORCE ROW LEVEL SECURITY`, and a policy with both `USING` and `WITH CHECK`. Update `database/schema.sql` and add an Alembic migration; keep them in sync.
+1. **Tenant isolation is not optional.** Every new tenant-owned table needs `tenant_id`, `ENABLE` and `FORCE ROW LEVEL SECURITY`, and a policy with both `USING` and `WITH CHECK`. Alembic migrations are the only schema source; `tests/test_postgres_schema_invariants.py` fails if a tenant table misses forced RLS or the ORM drifts from the migrated schema.
 2. **No network I/O inside a database transaction.** Read, close the session, call the external service, then open a short write session (see `ai_copilot.py`).
 3. **AI never writes directly.** Model output becomes an `ai_proposals` row. Only an explicit approval executes the change.
 4. **No silent failures.** No empty `except`, no swallowed errors, no fallback that fakes a successful result. Log with context or propagate.

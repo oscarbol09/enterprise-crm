@@ -11,7 +11,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.dependencies import get_current_user, get_tenant_db, require_roles
+from src.core.dependencies import get_tenant_db, get_verified_user, require_roles
 from src.models.entities import (
     Account,
     CompanyAffiliation,
@@ -19,6 +19,7 @@ from src.models.entities import (
     Deal,
     Interaction,
     Task,
+    User,
 )
 from src.schemas.crm import (
     AccountCreate,
@@ -62,7 +63,7 @@ async def list_accounts(
     cf_value: str | None = Query(default=None, max_length=255),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=200),
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     stmt = select(Account).where(
@@ -158,7 +159,7 @@ async def create_account(
 )
 async def get_account(
     account_id: uuid.UUID,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     account = await db.scalar(
@@ -387,7 +388,7 @@ async def create_company_affiliation(
 )
 async def list_account_affiliations(
     account_id: uuid.UUID,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     rows = await db.scalars(
@@ -411,7 +412,7 @@ async def get_account_rollup_timeline(
     account_id: uuid.UUID,
     cursor: str | None = Query(default=None),
     limit: int = Query(default=30, ge=1, le=100),
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     account = await db.scalar(
@@ -477,15 +478,14 @@ async def get_account_rollup_timeline(
 @tasks_router.get("", response_model=list[TaskResponse], status_code=status.HTTP_200_OK)
 async def list_tasks(
     limit: int = Query(default=100, ge=1, le=200),
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    rows = await db.scalars(
-        select(Task)
-        .where(Task.tenant_id == current_user.tenant_id)
-        .order_by(Task.due_date.asc())
-        .limit(limit)
-    )
+    stmt = select(Task).where(Task.tenant_id == current_user.tenant_id)
+    visible_owners = await get_visible_owner_ids(db, current_user)
+    if visible_owners is not None:
+        stmt = stmt.where(or_(Task.assigned_to.in_(visible_owners), Task.created_by == current_user.id))
+    rows = await db.scalars(stmt.order_by(Task.due_date.asc()).limit(limit))
     return list(rows.all())
 
 
@@ -496,26 +496,39 @@ async def create_task(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     if payload.contact_id:
-        c_exists = await db.scalar(
-            select(Contact.id).where(
+        contact_owner = await db.scalar(
+            select(Contact.owner_id).where(
                 Contact.id == payload.contact_id,
                 Contact.tenant_id == current_user.tenant_id,
                 Contact.deleted_at.is_(None),
             )
         )
-        if not c_exists:
+        if not contact_owner:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contact not found.")
+        await verify_record_access(db, current_user, contact_owner, require_write=False)
 
     if payload.deal_id:
-        d_exists = await db.scalar(
-            select(Deal.id).where(
+        deal_owner = await db.scalar(
+            select(Deal.owner_id).where(
                 Deal.id == payload.deal_id,
                 Deal.tenant_id == current_user.tenant_id,
                 Deal.deleted_at.is_(None),
             )
         )
-        if not d_exists:
+        if not deal_owner:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deal not found.")
+        await verify_record_access(db, current_user, deal_owner, require_write=False)
+
+    if payload.assigned_to and payload.assigned_to != current_user.id:
+        assignee_active = await db.scalar(
+            select(User.id).where(
+                User.id == payload.assigned_to,
+                User.tenant_id == current_user.tenant_id,
+                User.is_active.is_(True),
+            )
+        )
+        if not assignee_active:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignee not found.")
 
     task = Task(
         id=uuid.uuid4(),
@@ -600,6 +613,8 @@ async def update_task(
     task = await db.scalar(select(Task).where(Task.id == task_id, Task.tenant_id == current_user.tenant_id))
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+    if current_user.id not in (task.assigned_to, task.created_by):
+        await verify_record_access(db, current_user, task.assigned_to, require_write=True)
 
     updates = payload.model_dump(exclude_unset=True)
     for field, value in updates.items():

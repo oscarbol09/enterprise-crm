@@ -130,4 +130,32 @@ describe("AppShell", () => {
     expect(logoutMock).toHaveBeenCalledTimes(1);
     expect(pushMock).toHaveBeenCalledWith("/login");
   });
+
+  it("hides AI copilot navigation when the feature flag is off", () => {
+    vi.stubEnv("NEXT_PUBLIC_FEATURE_AI_COPILOT", "false");
+    try {
+      mockPathname = "/deals";
+      mockAuthState = {
+        isLoading: false,
+        user: {
+          id: "u-1",
+          tenant_id: "t-1",
+          tenant_name: "Acme Global",
+          email: "admin@acme.io",
+          full_name: "Admin",
+          role: "admin",
+        },
+      };
+      render(
+        <AppShell>
+          <div>Protected</div>
+        </AppShell>
+      );
+      expect(screen.getByText("Pipeline")).toBeInTheDocument();
+      expect(screen.queryByText("Revisión IA")).not.toBeInTheDocument();
+      expect(screen.queryByText("Claves API")).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

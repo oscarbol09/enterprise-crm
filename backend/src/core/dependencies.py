@@ -10,7 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.database import AsyncSessionLocal, set_tenant_rls_context
+from src.core.database import AsyncSessionLocal, set_tenant_rls_context, tenant_session_scope
 from src.core.security import decode_access_token
 from src.models.entities import Tenant, User
 from src.schemas.crm import AuthenticatedUser
@@ -66,31 +66,49 @@ async def get_current_user(
     )
 
 
-async def get_tenant_db(
+async def get_verified_user(
     current_user: AuthenticatedUser = Depends(get_current_user),
+) -> AuthenticatedUser:
+    """
+    Re-reads the caller's role, team and active flags from PostgreSQL on every request.
+
+    The JWT only proves identity. Authorization data comes from the database so that a role
+    change, team move or deactivation takes effect immediately instead of when the access token
+    expires. Uses its own short session so endpoints that must not hold a transaction open
+    across network I/O (the AI copilot) can still depend on it.
+    """
+    async with tenant_session_scope(current_user.tenant_id) as session:
+        row = (
+            await session.execute(
+                select(User.is_active, User.role, User.team_id, User.email, User.full_name, Tenant.is_active)
+                .join(Tenant, Tenant.id == User.tenant_id)
+                .where(User.id == current_user.id, User.tenant_id == current_user.tenant_id)
+            )
+        ).first()
+
+    if row is None or not row[0] or not row[5]:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account or tenant workspace is inactive or no longer exists",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return current_user.model_copy(
+        update={"role": row[1], "team_id": row[2], "email": row[3], "full_name": row[4]}
+    )
+
+
+async def get_tenant_db(
+    current_user: AuthenticatedUser = Depends(get_verified_user),
 ) -> AsyncGenerator[AsyncSession, None]:
     """
-    CRITICAL MULTI-TENANT ISOLATION LAYER:
-    1. Binds `app.current_tenant_id` using `set_config(..., true)` for PostgreSQL Forced RLS.
-    2. Verifies the caller's user and tenant remain active in PostgreSQL (prevents revoked-user JWT reuse).
+    CRITICAL MULTI-TENANT ISOLATION LAYER: binds `app.current_tenant_id` with
+    `set_config(..., true)` so PostgreSQL Forced RLS scopes every statement in the request.
+    The caller has already been verified as active by `get_verified_user`.
     """
     async with AsyncSessionLocal() as session:
         try:
             await set_tenant_rls_context(session, current_user.tenant_id)
-
-            active_check = await session.execute(
-                select(User.is_active, User.role, Tenant.is_active)
-                .join(Tenant, Tenant.id == User.tenant_id)
-                .where(User.id == current_user.id, User.tenant_id == current_user.tenant_id)
-            )
-            row = active_check.first()
-            if row is None or not row[0] or not row[2]:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="User account or tenant workspace is inactive or no longer exists",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-
             yield session
             await session.commit()
         except Exception:
@@ -101,7 +119,7 @@ async def get_tenant_db(
 def require_roles(allowed_roles: list[str]) -> Callable:
     """RBAC Guard enforcing minimum role membership."""
 
-    def role_checker(current_user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+    def role_checker(current_user: AuthenticatedUser = Depends(get_verified_user)) -> AuthenticatedUser:
         if current_user.role not in allowed_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

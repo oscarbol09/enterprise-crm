@@ -8,7 +8,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.dependencies import AuthenticatedUser, get_current_user, get_tenant_db, require_roles
+from src.core.dependencies import AuthenticatedUser, get_tenant_db, get_verified_user, require_roles
 from src.schemas.crm import (
     AttributionAnalyticsResponse,
     ForecastAnalyticsResponse,
@@ -26,6 +26,7 @@ from src.services.analytics_service import (
     compute_waterfall_bridge,
     compute_win_loss_analytics,
 )
+from src.services.rbac_service import get_visible_owner_ids
 
 analytics_router = APIRouter(prefix="/analytics", tags=["Revenue Intelligence & Forecasting"])
 
@@ -39,7 +40,7 @@ analytics_router = APIRouter(prefix="/analytics", tags=["Revenue Intelligence & 
 async def get_forecast_analytics(
     quota_usd: Decimal | None = Query(default=None, gt=0),
     stale_days: int = Query(default=14, ge=1, le=365),
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     return await compute_forecast_analytics(
@@ -47,6 +48,7 @@ async def get_forecast_analytics(
         current_user.tenant_id,
         quota_usd=quota_usd,
         stale_days_threshold=stale_days,
+        owner_ids=await get_visible_owner_ids(db, current_user),
     )
 
 
@@ -57,10 +59,12 @@ async def get_forecast_analytics(
     summary="Stage-to-stage conversion funnel and average dwell days from SCD Type 2 history",
 )
 async def get_funnel_analytics(
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    return await compute_funnel_analytics(db, current_user.tenant_id)
+    return await compute_funnel_analytics(
+        db, current_user.tenant_id, owner_ids=await get_visible_owner_ids(db, current_user)
+    )
 
 
 @analytics_router.get(
@@ -70,10 +74,12 @@ async def get_funnel_analytics(
     summary="Acquisition source attribution contrasting lead volume against Closed-Won USD revenue",
 )
 async def get_attribution_analytics(
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    return await compute_attribution_analytics(db, current_user.tenant_id)
+    return await compute_attribution_analytics(
+        db, current_user.tenant_id, owner_ids=await get_visible_owner_ids(db, current_user)
+    )
 
 
 @analytics_router.post(
@@ -84,7 +90,8 @@ async def get_attribution_analytics(
 )
 async def create_pipeline_snapshot(
     payload: PipelineSnapshotRequest | None = None,
-    current_user: AuthenticatedUser = Depends(require_roles(["admin", "sales_manager", "sales_rep"])),
+    # Snapshots capture every deal in the tenant, so only roles with tenant-wide visibility run them.
+    current_user: AuthenticatedUser = Depends(require_roles(["admin", "sales_manager"])),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     return await capture_pipeline_snapshot(
@@ -103,7 +110,7 @@ async def create_pipeline_snapshot(
 async def get_pipeline_waterfall(
     from_date: date | None = Query(default=None),
     to_date: date | None = Query(default=None),
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     resolved_to = to_date or date.today()
@@ -113,6 +120,7 @@ async def get_pipeline_waterfall(
         current_user.tenant_id,
         from_date=resolved_from,
         to_date=resolved_to,
+        owner_ids=await get_visible_owner_ids(db, current_user),
     )
 
 
@@ -123,7 +131,9 @@ async def get_pipeline_waterfall(
     summary="Structured Win/Loss breakdown by loss category, competitor, and missing product feature",
 )
 async def get_win_loss_analytics(
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    return await compute_win_loss_analytics(db, current_user.tenant_id)
+    return await compute_win_loss_analytics(
+        db, current_user.tenant_id, owner_ids=await get_visible_owner_ids(db, current_user)
+    )

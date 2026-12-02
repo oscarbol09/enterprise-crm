@@ -15,6 +15,7 @@ from sqlalchemy.pool import StaticPool
 # Force deterministic test environment defaults before importing app settings
 os.environ.setdefault("ENVIRONMENT", "test")
 os.environ.setdefault("ALLOW_OFFLINE_AI_STUB", "true")
+os.environ.setdefault("FEATURE_AI_COPILOT", "true")
 os.environ.setdefault("RATE_LIMIT_ENABLED", "true")
 
 from src.core import database as db_module  # noqa: E402

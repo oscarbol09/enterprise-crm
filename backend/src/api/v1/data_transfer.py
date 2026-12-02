@@ -8,13 +8,14 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.dependencies import AuthenticatedUser, get_current_user, get_tenant_db, require_roles
+from src.core.dependencies import AuthenticatedUser, get_tenant_db, require_roles
 from src.schemas.crm import CSVImportRequest, CSVImportResponse, ImportBatchRollbackResponse
 from src.services.data_transfer_service import (
     export_entity_csv,
     import_contacts_csv,
     rollback_import_batch,
 )
+from src.services.rbac_service import get_visible_owner_ids
 
 data_transfer_router = APIRouter(prefix="/data", tags=["Data Migration & Safe Export"])
 
@@ -66,13 +67,16 @@ async def rollback_csv_import_batch(
 )
 async def export_crm_entity_csv(
     entity: Literal["contacts", "deals", "accounts"],
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(require_roles(_WRITE_ROLES)),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    # Bulk export is the easiest exfiltration path in a CRM: read-only seats get none,
+    # and reps only receive the records their visibility mode already shows them.
     csv_body = await export_entity_csv(
         db=db,
         tenant_id=current_user.tenant_id,
         entity=entity,
+        owner_ids=await get_visible_owner_ids(db, current_user),
     )
     return Response(
         content=csv_body,

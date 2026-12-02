@@ -80,6 +80,10 @@ CRM_MCP_TOOLS: list[MCPToolDefinition] = [
 ]
 
 
+def _is_visible(owner_id: uuid.UUID, owner_ids: set[uuid.UUID] | None) -> bool:
+    return owner_ids is None or owner_id in owner_ids
+
+
 class MCPAgentExecutionEngine:
     """
     Executes registered CRM MCP tools inside the caller's tenant isolation boundary.
@@ -93,28 +97,33 @@ class MCPAgentExecutionEngine:
         tenant_id: uuid.UUID,
         user_id: uuid.UUID,
         db: AsyncSession,
+        owner_ids: set[uuid.UUID] | None = None,
     ) -> dict[str, Any]:
+        """`owner_ids` limits every tool to the caller's visible records (`None` = tenant-wide)."""
         tool = next((t for t in CRM_MCP_TOOLS if t.name == tool_name), None)
         if not tool:
             return {"status": "error", "message": f"Tool '{tool_name}' is not registered."}
 
         if tool_name == "crm_search_contacts":
-            return await cls._exec_search_contacts(arguments, tenant_id, db)
+            return await cls._exec_search_contacts(arguments, tenant_id, db, owner_ids)
 
         if tool_name == "crm_get_interaction_timeline":
-            return await cls._exec_get_timeline(arguments, tenant_id, db)
+            return await cls._exec_get_timeline(arguments, tenant_id, db, owner_ids)
 
         if tool_name == "crm_update_deal_stage":
-            return await cls._exec_propose_deal_stage(arguments, tenant_id, db)
+            return await cls._exec_propose_deal_stage(arguments, tenant_id, db, owner_ids)
 
         if tool_name == "crm_create_task":
-            return await cls._exec_create_task(arguments, tenant_id, user_id, db)
+            return await cls._exec_create_task(arguments, tenant_id, user_id, db, owner_ids)
 
         return {"status": "error", "message": f"No handler bound for tool '{tool_name}'."}
 
     @staticmethod
     async def _exec_search_contacts(
-        arguments: dict[str, Any], tenant_id: uuid.UUID, db: AsyncSession
+        arguments: dict[str, Any],
+        tenant_id: uuid.UUID,
+        db: AsyncSession,
+        owner_ids: set[uuid.UUID] | None = None,
     ) -> dict[str, Any]:
         raw_query = str(arguments.get("query", "")).strip()
         if not raw_query:
@@ -126,6 +135,7 @@ class MCPAgentExecutionEngine:
             select(Contact)
             .where(
                 Contact.tenant_id == tenant_id,
+                Contact.deleted_at.is_(None),
                 or_(
                     Contact.first_name.ilike(pattern),
                     Contact.last_name.ilike(pattern),
@@ -136,6 +146,8 @@ class MCPAgentExecutionEngine:
             .order_by(Contact.lead_score.desc())
             .limit(limit)
         )
+        if owner_ids is not None:
+            stmt = stmt.where(Contact.owner_id.in_(owner_ids))
         contacts = list((await db.scalars(stmt)).all())
         return {
             "status": "success",
@@ -154,12 +166,23 @@ class MCPAgentExecutionEngine:
 
     @staticmethod
     async def _exec_get_timeline(
-        arguments: dict[str, Any], tenant_id: uuid.UUID, db: AsyncSession
+        arguments: dict[str, Any],
+        tenant_id: uuid.UUID,
+        db: AsyncSession,
+        owner_ids: set[uuid.UUID] | None = None,
     ) -> dict[str, Any]:
         try:
             contact_uuid = uuid.UUID(str(arguments.get("contact_id", "")))
         except ValueError:
             return {"status": "error", "message": "Argument 'contact_id' must be a valid UUID."}
+
+        contact_owner = await db.scalar(
+            select(Contact.owner_id).where(
+                Contact.id == contact_uuid, Contact.tenant_id == tenant_id, Contact.deleted_at.is_(None)
+            )
+        )
+        if contact_owner is None or not _is_visible(contact_owner, owner_ids):
+            return {"status": "error", "message": f"Contact {contact_uuid} not found in tenant."}
 
         limit = min(max(int(arguments.get("limit", 20)), 1), 100)
         stmt = (
@@ -186,7 +209,10 @@ class MCPAgentExecutionEngine:
 
     @staticmethod
     async def _exec_propose_deal_stage(
-        arguments: dict[str, Any], tenant_id: uuid.UUID, db: AsyncSession
+        arguments: dict[str, Any],
+        tenant_id: uuid.UUID,
+        db: AsyncSession,
+        owner_ids: set[uuid.UUID] | None = None,
     ) -> dict[str, Any]:
         try:
             deal_uuid = uuid.UUID(str(arguments.get("deal_id", "")))
@@ -201,8 +227,10 @@ class MCPAgentExecutionEngine:
                 "message": "Arguments 'target_stage_name' and 'justification' are required.",
             }
 
-        deal = await db.scalar(select(Deal).where(Deal.id == deal_uuid, Deal.tenant_id == tenant_id))
-        if not deal:
+        deal = await db.scalar(
+            select(Deal).where(Deal.id == deal_uuid, Deal.tenant_id == tenant_id, Deal.deleted_at.is_(None))
+        )
+        if not deal or not _is_visible(deal.owner_id, owner_ids):
             return {"status": "error", "message": f"Deal {deal_uuid} not found in tenant."}
 
         target_stage = await db.scalar(
@@ -248,7 +276,11 @@ class MCPAgentExecutionEngine:
 
     @staticmethod
     async def _exec_create_task(
-        arguments: dict[str, Any], tenant_id: uuid.UUID, user_id: uuid.UUID, db: AsyncSession
+        arguments: dict[str, Any],
+        tenant_id: uuid.UUID,
+        user_id: uuid.UUID,
+        db: AsyncSession,
+        owner_ids: set[uuid.UUID] | None = None,
     ) -> dict[str, Any]:
         title = str(arguments.get("title", "")).strip()
         if not title:
@@ -274,10 +306,12 @@ class MCPAgentExecutionEngine:
                 contact_uuid = uuid.UUID(str(arguments["contact_id"]))
             except ValueError:
                 return {"status": "error", "message": "Argument 'contact_id' must be a valid UUID."}
-            exists = await db.scalar(
-                select(Contact.id).where(Contact.id == contact_uuid, Contact.tenant_id == tenant_id)
+            contact_owner = await db.scalar(
+                select(Contact.owner_id).where(
+                    Contact.id == contact_uuid, Contact.tenant_id == tenant_id, Contact.deleted_at.is_(None)
+                )
             )
-            if not exists:
+            if contact_owner is None or not _is_visible(contact_owner, owner_ids):
                 return {"status": "error", "message": f"Contact {contact_uuid} not found in tenant."}
 
         task = Task(

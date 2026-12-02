@@ -33,6 +33,9 @@ async def test_postgres_forced_rls_prevents_cross_tenant_reads_and_writes() -> N
     user_a_id = uuid.uuid4()
     user_b_id = uuid.uuid4()
     contact_a_id = uuid.uuid4()
+    # Per-run emails keep the test repeatable against a long-lived database.
+    email_a = f"a-{tenant_a_id.hex[:8]}@pg.io"
+    email_b = f"b-{tenant_b_id.hex[:8]}@pg.io"
 
     try:
         # 1. Seed Tenant A & Tenant B using proper RLS context per tenant
@@ -46,7 +49,7 @@ async def test_postgres_forced_rls_prevents_cross_tenant_reads_and_writes() -> N
             u_a = User(
                 id=user_a_id,
                 tenant_id=tenant_a_id,
-                email="a@pg.io",
+                email=email_a,
                 password_hash=get_password_hash("Pass123!"),
                 full_name="User A",
                 role="admin",
@@ -84,7 +87,7 @@ async def test_postgres_forced_rls_prevents_cross_tenant_reads_and_writes() -> N
             u_b = User(
                 id=user_b_id,
                 tenant_id=tenant_b_id,
-                email="b@pg.io",
+                email=email_b,
                 password_hash=get_password_hash("Pass123!"),
                 full_name="User B",
                 role="admin",
@@ -122,7 +125,7 @@ async def test_postgres_forced_rls_prevents_cross_tenant_reads_and_writes() -> N
             rows = (
                 await s.execute(
                     text("SELECT tenant_id, tenant_slug FROM lookup_user_tenants_by_email(:email)"),
-                    {"email": "a@pg.io"},
+                    {"email": email_a},
                 )
             ).all()
             assert len(rows) == 1

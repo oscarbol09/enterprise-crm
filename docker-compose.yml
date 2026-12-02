@@ -10,7 +10,6 @@ services:
       - "5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
-      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-crm_user} -d ${POSTGRES_DB:-crm_enterprise_db}"]
       interval: 10s
@@ -34,18 +33,44 @@ services:
     networks:
       - crm_net
 
+  # One-shot job: provisions the runtime role, then applies Alembic migrations.
+  # The backend only starts after it exits successfully.
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: crm-migrate
+    command: ["sh", "-c", "python -m src.core.db_bootstrap && alembic upgrade head"]
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-postgresql+asyncpg://crm_user:crm_secure_pass@postgres:5432/crm_enterprise_db}
+      CRM_APP_DB_PASSWORD: ${CRM_APP_DB_PASSWORD:-crm_app_dev_pass}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-jwt-secret-key-change-before-staging-or-prod-32bytes}
+      APPLICATION_ENCRYPTION_KEY_B64: ${APPLICATION_ENCRYPTION_KEY_B64:-ZGV2LW9ubHktMzItYnl0ZS1hZXMta2V5LWNoYW5nZSE=}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - crm_net
+
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      args:
+        INSTALL_AI_EXTRAS: ${FEATURE_AI_COPILOT:-false}
     container_name: crm-backend
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-development}
+      # When overriding CRM_APP_DB_PASSWORD, set DATABASE_URL with the same password.
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://crm_app:crm_app_dev_pass@postgres:5432/crm_enterprise_db}
+      CRM_APP_DB_PASSWORD: ${CRM_APP_DB_PASSWORD:-crm_app_dev_pass}
       MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-postgresql+asyncpg://crm_user:crm_secure_pass@postgres:5432/crm_enterprise_db}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-jwt-secret-key-change-before-staging-or-prod-32bytes}
       APPLICATION_ENCRYPTION_KEY_B64: ${APPLICATION_ENCRYPTION_KEY_B64:-ZGV2LW9ubHktMzItYnl0ZS1hZXMta2V5LWNoYW5nZSE=}
+      FEATURE_AI_COPILOT: ${FEATURE_AI_COPILOT:-false}
       ALLOW_OFFLINE_AI_STUB: ${ALLOW_OFFLINE_AI_STUB:-true}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-["http://localhost:3000","http://127.0.0.1:3000"]}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -57,12 +82,12 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health/ready"]
       interval: 20s
       timeout: 5s
       retries: 5
@@ -75,6 +100,7 @@ services:
       dockerfile: Dockerfile
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+        NEXT_PUBLIC_FEATURE_AI_COPILOT: ${FEATURE_AI_COPILOT:-false}
     container_name: crm-frontend
     ports:
       - "3000:3000"

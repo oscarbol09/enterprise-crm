@@ -14,10 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
 from src.core.database import tenant_session_scope
-from src.core.dependencies import get_current_user, get_tenant_db, require_roles
+from src.core.dependencies import get_tenant_db, get_verified_user, require_roles
 from src.core.rate_limit import rate_limit
 from src.core.security import sanitize_user_input_for_llm
 from src.models.entities import (
+    Account,
     AIAuditLog,
     AIProposal,
     Contact,
@@ -26,8 +27,6 @@ from src.models.entities import (
     OutboxEvent,
     PipelineStage,
     Task,
-    Tenant,
-    User,
 )
 from src.schemas.crm import (
     AIAuditLogResponse,
@@ -38,6 +37,7 @@ from src.schemas.crm import (
     InteractionSummarizeResponse,
     SemanticSearchRequest,
     SemanticSearchResponse,
+    SemanticSearchResult,
 )
 from src.services.ai_service import (
     AIAgentOrchestrator,
@@ -49,6 +49,7 @@ from src.services.ai_service import (
 from src.services.audit_service import resolve_interaction_hierarchy
 from src.services.embedding_service import semantic_search, upsert_entity_embedding
 from src.services.pipeline_service import apply_deal_stage_transition
+from src.services.rbac_service import get_visible_owner_ids, verify_record_access
 
 logger = structlog.get_logger(__name__)
 
@@ -59,52 +60,44 @@ router = APIRouter(prefix="/ai", tags=["AI Agent Copilot & HITL"])
     "/copilot/summarize-interaction",
     response_model=InteractionSummarizeResponse,
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(rate_limit("ai_copilot", limit=30, window_seconds=60))],
+    dependencies=[Depends(rate_limit("ai_copilot", limit=30, window_seconds=60, per="user"))],
     summary="Summarize CRM interaction notes with prompt hardening and HITL proposals",
 )
 async def summarize_interaction(
     payload: InteractionSummarizeRequest,
     current_user: AuthenticatedUser = Depends(require_roles(["admin", "sales_manager", "sales_rep"])),
 ):
-    # Phase 1: Short-lived read transaction (validate tenant/user/entities & resolve BYOK keys)
+    # Phase 1: Short-lived read transaction (validate entity visibility & resolve BYOK keys).
+    # User/tenant activity is already enforced by `get_verified_user` behind `require_roles`.
     async with tenant_session_scope(current_user.tenant_id) as read_db:
-        active_row = (
-            await read_db.execute(
-                select(User.is_active, Tenant.is_active)
-                .join(Tenant, Tenant.id == User.tenant_id)
-                .where(User.id == current_user.id, User.tenant_id == current_user.tenant_id)
-            )
-        ).first()
-        if active_row is None or not active_row[0] or not active_row[1]:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="User account or tenant workspace is inactive",
-            )
-
-        contact_exists = await read_db.scalar(
-            select(Contact.id).where(
+        contact_owner = await read_db.scalar(
+            select(Contact.owner_id).where(
                 Contact.id == payload.contact_id,
                 Contact.tenant_id == current_user.tenant_id,
+                Contact.deleted_at.is_(None),
             )
         )
-        if not contact_exists:
+        if not contact_owner:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Contact with ID {payload.contact_id} not found.",
             )
+        await verify_record_access(read_db, current_user, contact_owner, require_write=False)
 
         if payload.deal_id:
-            deal_exists = await read_db.scalar(
-                select(Deal.id).where(
+            deal_owner = await read_db.scalar(
+                select(Deal.owner_id).where(
                     Deal.id == payload.deal_id,
                     Deal.tenant_id == current_user.tenant_id,
+                    Deal.deleted_at.is_(None),
                 )
             )
-            if not deal_exists:
+            if not deal_owner:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Deal with ID {payload.deal_id} not found.",
                 )
+            await verify_record_access(read_db, current_user, deal_owner, require_write=False)
 
         configured_keys = await MultiModelRouter.resolve_all_configured_keys(
             settings.DEFAULT_LLM_PROVIDER, current_user.tenant_id, read_db
@@ -186,7 +179,7 @@ async def summarize_interaction(
 )
 async def run_semantic_search(
     payload: SemanticSearchRequest,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     results, source = await semantic_search(
@@ -196,7 +189,38 @@ async def run_semantic_search(
         entity_type=payload.entity_type,
         limit=payload.limit,
     )
+    owner_ids = await get_visible_owner_ids(db, current_user)
+    if owner_ids is not None:
+        # shortcut: post-filtering can return fewer than `limit` hits for scoped users, and
+        # interaction notes are dropped because they carry no owner; pushing the owner predicate
+        # into the vector query belongs with the embedding redesign.
+        results = await _filter_visible_search_hits(db, current_user.tenant_id, results, owner_ids)
     return SemanticSearchResponse(results=results, source=source)
+
+
+async def _filter_visible_search_hits(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    results: list[SemanticSearchResult],
+    owner_ids: set[uuid.UUID],
+) -> list[SemanticSearchResult]:
+    owner_models: dict[str, type[Contact] | type[Account] | type[Deal]] = {
+        "contact": Contact,
+        "account": Account,
+        "deal": Deal,
+    }
+    visible: set[tuple[str, uuid.UUID]] = set()
+    for entity_type, model in owner_models.items():
+        ids = [r.entity_id for r in results if r.entity_type == entity_type]
+        if not ids:
+            continue
+        rows = await db.scalars(
+            select(model.id).where(
+                model.tenant_id == tenant_id, model.id.in_(ids), model.owner_id.in_(owner_ids)
+            )
+        )
+        visible.update((entity_type, row_id) for row_id in rows.all())
+    return [r for r in results if (r.entity_type, r.entity_id) in visible]
 
 
 @router.get(
@@ -208,7 +232,7 @@ async def run_semantic_search(
 async def list_ai_proposals(
     status_filter: str | None = Query(default=None, alias="status"),
     limit: int = Query(default=50, ge=1, le=200),
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     stmt = select(AIProposal).where(AIProposal.tenant_id == current_user.tenant_id)

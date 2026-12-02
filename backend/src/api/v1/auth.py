@@ -8,8 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
 from src.core.database import get_raw_db
-from src.core.dependencies import get_current_user, get_tenant_db, require_roles
-from src.core.rate_limit import rate_limit
+from src.core.dependencies import get_tenant_db, get_verified_user, require_roles
+from src.core.rate_limit import enforce_rate_limit, rate_limit
 from src.models.entities import Tenant
 from src.schemas.crm import (
     AuthenticatedUser,
@@ -36,6 +36,10 @@ router = APIRouter(prefix="/auth", tags=["Authentication & Identity"])
 
 REFRESH_COOKIE_NAME = "crm_refresh_token"
 REFRESH_COOKIE_PATH = f"{settings.API_V1_STR}/auth"
+
+
+LOGIN_ATTEMPTS_PER_ACCOUNT = 10
+LOGIN_ACCOUNT_WINDOW_SECONDS = 15 * 60
 
 
 def _set_refresh_cookie(response: Response, refresh_token: str) -> None:
@@ -83,6 +87,13 @@ async def login(
     response: Response,
     db: AsyncSession = Depends(get_raw_db),
 ):
+    # Per-account budget on top of the per-IP one: slows password spraying spread across many IPs.
+    await enforce_rate_limit(
+        "auth_login_account",
+        f"{(payload.tenant_slug or '*')}:{payload.email.strip().lower()}",
+        limit=LOGIN_ATTEMPTS_PER_ACCOUNT,
+        window_seconds=LOGIN_ACCOUNT_WINDOW_SECONDS,
+    )
     try:
         tokens = await authenticate_user(db, payload)
     except AmbiguousTenantError as exc:
@@ -165,7 +176,7 @@ async def logout(
     summary="Return currently authenticated user and tenant context",
 )
 async def get_me(
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     tenant = await db.scalar(select(Tenant).where(Tenant.id == current_user.tenant_id))
@@ -187,7 +198,7 @@ async def get_me(
     summary="Fetch tenant RBAC visibility mode and email sync privacy domains",
 )
 async def get_workspace_settings(
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     tenant = await db.scalar(select(Tenant).where(Tenant.id == current_user.tenant_id))

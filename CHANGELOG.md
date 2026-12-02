@@ -4,7 +4,25 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 
 ## [Unreleased]
 
+### Security
+- Record visibility (`owner_only` / `team`) is now enforced on every route that returns tenant data: deal sub-resources, task list and updates, analytics, CSV export, MCP tools and copilot search/summarize. `readonly` users can no longer export, and tasks validate the linked records and assignee.
+- Role, team and active status are read from the database on each request, so demotions and deactivations apply to tokens already issued.
+- Login is rate-limited per account (10 attempts / 15 min) in addition to per IP; copilot limits are per user. `FORWARDED_ALLOW_IPS` is documented for deployments behind a proxy.
+- The `crm_app` database password is no longer committed: `python -m src.core.db_bootstrap` provisions and rotates it from `CRM_APP_DB_PASSWORD`, which must be non-default in staging/production.
+- Frontend dev dependency `cross-spawn` updated to 7.1.2 for GHSA-ghv9-86vm-4v8m (command injection on Windows when spawning batch files).
+- The backend runtime image now applies pending Debian security updates (`apt-get upgrade`), and CI always rebuilds the runtime stage of both images so Trivy scans current OS patches instead of a cached layer.
+
+### Changed
+- Alembic is the only schema source. `database/schema.sql` was removed and Docker Compose runs a one-shot `migrate` service (`db_bootstrap` + `alembic upgrade head`) before the backend starts.
+- The AI copilot and BYOK vault are disabled by default behind `FEATURE_AI_COPILOT` / `NEXT_PUBLIC_FEATURE_AI_COPILOT`; `litellm` moved to the optional `requirements-ai.txt`.
+- Backend dependencies are locked with hashes (`requirements*.in` → `requirements*.txt`) and installed with `--require-hashes` in Docker and CI.
+- IBM Plex fonts are self-hosted, so `next build` no longer needs network access to Google Fonts.
+- Repository line endings are normalized to LF via `.gitattributes`.
+
 ### Added
+- `/health/live` and `/health/ready` probes; readiness returns 503 without PostgreSQL and `degraded` without Redis.
+- Migration `0003` adds `id DESC` to the interaction timeline indexes and default privileges for `crm_app`.
+- PostgreSQL schema invariant tests (ORM/schema parity, forced RLS on every tenant table, runtime role privileges) and an upgrade/downgrade round trip in CI.
 - **B2B Data Architecture & RBAC**: Added `company_affiliations`, `deal_participants` (buying committee), SCD Type 2 `deal_stage_history`, `custom_field_definitions` JSONB registry with GIN indexes, RFC 5322 `synced_email_messages` idempotent sync ledger, `entity_audit_logs`, hierarchical `team_id` RBAC (`rbac_service.py`), cursor-paginated roll-up timelines, and non-destructive entity merges (`0002_b2b_graph_fx_and_analytics.py`).
 - **Operational Pipeline & Directory UI**: Added high-density `DealDataGrid` with inline amount/stage editing and footer aggregations, slide-over `DealPeekDrawer` with Omnibox slash commands (`/call`, `/note`, `/meeting`, `/task`), native HTML5 Drag-and-Drop in `DealKanbanBoard`, single-key shortcuts (`C`, `D`, `/`), email-domain auto-inference in `ContactForm`, and dedicated `/accounts` and `/tasks` workspaces.
 - **Multi-Currency FX, Merge Redirects & Task Hygiene**: Added `Decimal` multi-currency normalization (`exchange_rate_to_usd`, `normalized_amount_usd`) with immutable FX locking on deal close (`409 Conflict`), transparent `merged_into_id` redirect resolution, `POST /contacts/{id}/restore` undo soft-delete, `POST /accounts/{id}/merge`, automatic stale task cancellation on deal close + `POST /tasks/prune-zombies`, stage-gated `min_stage_position` custom field validation rejecting placeholder strings, and `GET /deals/{id}/playbook`.

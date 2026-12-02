@@ -17,19 +17,23 @@ flowchart LR
 
 ### Threat Model & Defense in Depth
 
-1. **Application Layer Binding (`get_tenant_db`)**:
-   Every tenant-protected request decodes the Bearer access token (`sub`, `tenant_id`, `role`), validates the optional `X-Tenant-ID` header against the JWT claim, verifies inside Postgres that both the `User` and `Tenant` remain `is_active = true`, and invokes `set_tenant_rls_context(session, tenant_id)`.
+1. **Application Layer Binding (`get_verified_user` → `get_tenant_db`)**:
+   Every tenant-protected request decodes the Bearer access token, which only proves identity (`sub`, `tenant_id`). `get_verified_user` then re-reads the user's `role`, `team_id` and `is_active` plus the tenant's `is_active` from PostgreSQL in its own short session, so role changes and deactivations apply to already-issued tokens. `get_tenant_db` builds on it and invokes `set_tenant_rls_context(session, tenant_id)`.
 2. **Transaction-Local GUC Binding**:
    `set_tenant_rls_context` executes `SELECT set_config('app.current_tenant_id', :tenant_id, true)` parameterized via `asyncpg`. Using `is_local = true` scopes the binding strictly to the active transaction and prevents tenant bleed across pooled SQLAlchemy connections.
 3. **Database Policy Enforcement**:
-   All 20 tenant-owned tables (`users`, `refresh_tokens`, `accounts`, `contacts`, `company_affiliations`, `pipelines`, `pipeline_stages`, `deals`, `deal_participants`, `deal_stage_history`, `custom_field_definitions`, `interactions`, `synced_email_messages`, `entity_audit_logs`, `tasks`, `lead_embeddings`, `outbox_events`, `ai_proposals`, `ai_audit_logs`, `tenant_llm_credentials`) enable `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` with dual predicates:
+   All 22 tenant-owned tables (`users`, `refresh_tokens`, `accounts`, `contacts`, `company_affiliations`, `pipelines`, `pipeline_stages`, `deals`, `deal_participants`, `deal_stage_history`, `custom_field_definitions`, `interactions`, `synced_email_messages`, `entity_audit_logs`, `tasks`, `lead_embeddings`, `outbox_events`, `ai_proposals`, `ai_audit_logs`, `tenant_llm_credentials`, `import_batches`, `pipeline_snapshots`) enable `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` with dual predicates:
    ```sql
    USING (tenant_id = get_current_tenant_id())
    WITH CHECK (tenant_id = get_current_tenant_id())
    ```
-   Runtime queries execute under `crm_app` (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`), while migrations run separately via `MIGRATION_DATABASE_URL` (`crm_user`).
+   Runtime queries execute under `crm_app` (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`), while migrations run separately via `MIGRATION_DATABASE_URL` (`crm_user`). `python -m src.core.db_bootstrap` creates `crm_app` on first deploy, resets its password from `CRM_APP_DB_PASSWORD` on every deploy, and re-asserts those attributes. `tests/test_postgres_schema_invariants.py` fails the build if any table with a `tenant_id` column lacks forced RLS with both predicates.
 4. **Controlled Pre-Auth Bootstrap (`SECURITY DEFINER`)**:
    Before a user presents a JWT (during email+password login or cookie-based token refresh), PostgreSQL cannot resolve `app.current_tenant_id` directly. Narrow `SECURITY DEFINER` helper functions (`lookup_user_tenants_by_email(VARCHAR)` and `lookup_refresh_token_tenant(VARCHAR)` pinned with `SET search_path = public`) return only the minimal metadata required to bind the subsequent tenant transaction.
+
+### Record Visibility Inside a Tenant
+
+RLS separates tenants; `rbac_service.py` separates people inside one. `admin` and `sales_manager` see the whole tenant. For other roles the workspace setting `record_visibility_mode` (`all`, `team`, `owner_only`) yields a set of visible owner ids, and every read path applies it: list and detail routes, deal sub-resources, tasks (assignee or creator), analytics aggregates, CSV export, MCP tools and copilot search. `readonly` cannot export. `enforce_owner_write_guard` additionally limits writes to the record owner. `tests/test_rbac_visibility_matrix.py` exercises each route.
 
 ## 3. Authentication, Refresh Rotation & Reuse Detection
 
@@ -57,10 +61,12 @@ sequenceDiagram
 
 ## 4. Zero-I/O AI Pipeline & Human-in-the-Loop (HITL) Governance
 
+The copilot is disabled by default (`FEATURE_AI_COPILOT=false`): its routers are not mounted and `litellm` is an optional dependency (`requirements-ai.txt`). The rest of this section applies when it is enabled.
+
 Holding a PostgreSQL transaction open across an external LLM HTTP call starves connection pools and risks holding row locks during upstream timeouts. The Copilot router (`backend/src/api/v1/ai_copilot.py`) strictly isolates database work from network I/O across three phases:
 
 1. **Phase 1 (Short Read Session)**: Verify RBAC, fetch contact/deal context and encrypted BYOK ciphertext, decrypt AES-256-GCM key with `associated_data=str(tenant_id).encode()`, commit/close session.
-2. **Phase 2 (Zero DB Locks Held)**: Strip prompt-injection delimiters (`xml_tags` case-insensitive + HTML escaping), call the configured LLM provider via `httpx` with strict Pydantic v2 JSON validation (`LLMAnalysisOutput`). If live inference fails, return structured error `502` rather than fabricating synthetic stub responses (`_call_provider_STUB` only runs in explicit non-production `ALLOW_OFFLINE_AI_STUB=true` testing/development modes when no live key exists).
+2. **Phase 2 (Zero DB Locks Held)**: Strip prompt-injection delimiters (`xml_tags` case-insensitive + HTML escaping), call the configured LLM provider through `litellm` with strict Pydantic v2 JSON validation (`LLMAnalysisOutput`). If live inference fails, return structured error `502` rather than fabricating synthetic stub responses (`_call_provider_STUB` only runs in explicit non-production `ALLOW_OFFLINE_AI_STUB=true` testing/development modes when no live key exists).
 3. **Phase 3 (Short Write Session)**: Persist redacted `Interaction`, log telemetry + SHA-256 prompt digest in `ai_audit_logs`, and queue suggested mutations (`create_task`, `move_deal_stage`, etc.) as `pending_review` rows in `ai_proposals`.
 
 Provider model identifiers come from the `GEMINI_MODEL`, `ANTHROPIC_MODEL`, and `OPENAI_MODEL` environment settings. The response parser accepts either plain JSON or JSON inside a Markdown code fence, including when the provider adds conversational text around that fence; every payload still must pass `LLMAnalysisOutput` validation.
@@ -83,8 +89,10 @@ Approving a proposal via `POST /api/v1/ai/proposals/{proposal_id}/approve` insid
 | :--- | :--- |
 | Password Hashing | Direct `bcrypt` executed via `asyncio.to_thread` |
 | BYOK Secret Encryption | AES-256-GCM (`cryptography.hazmat`) with random 96-bit nonce and `tenant_id` AAD |
-| Production Secret Guard | `Settings.validate_production_hardening()` rejects default keys, short secrets (<32 bytes), wildcard CORS (`*`), and `ALLOW_OFFLINE_AI_STUB=True` in `staging`/`production` |
+| Production Secret Guard | `Settings.validate_security_posture()` rejects default keys, short secrets (<32 bytes), wildcard CORS (`*`), `ALLOW_OFFLINE_AI_STUB=True`, and a missing or default `CRM_APP_DB_PASSWORD` in `staging`/`production` |
 | Constant-Time Token Checks | `hmac.compare_digest` via `constant_time_equals` |
-| Rate Limiting | Redis Lua/pipeline sliding window with thread-safe local fallback |
+| Rate Limiting | Redis sliding window with per-process memory fallback; per IP (real client IP requires `FORWARDED_ALLOW_IPS` behind a proxy), per account on login (10 / 15 min), per user on the copilot |
+| Health Probes | `/health` and `/health/live` (no dependencies); `/health/ready` returns 503 without PostgreSQL and `degraded` without Redis |
+| Supply Chain | Backend installs only from hash-locked `requirements*.txt` (`--require-hashes`); frontend from `package-lock.json`; fonts self-hosted |
 | HTTP Security Headers | `X-Correlation-ID`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, strict `Content-Security-Policy`, `Referrer-Policy`, `Strict-Transport-Security`, `Permissions-Policy` |
 | Containers | Multi-stage Dockerfiles running under non-root UID `10001` (`appuser` / `nextjs`) |

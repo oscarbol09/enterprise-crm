@@ -122,3 +122,41 @@ async def test_login_rate_limiting_returns_429_with_retry_after(client: AsyncCli
 
     assert last_status == 429
     assert "retry-after" in {k.lower() for k in last_headers}
+
+
+async def test_login_is_also_limited_per_account_independently_of_ip(client: AsyncClient, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
+    await register_and_login(client, slug="acct-rl", email="admin@acctrl.io")
+
+    statuses = []
+    for _ in range(11):
+        resp = await client.post(
+            "/api/v1/auth/login",
+            json={"email": "Admin@AcctRL.io", "password": "wrong", "tenant_slug": "acct-rl"},
+        )
+        statuses.append(resp.status_code)
+
+    # The per-IP budget (20/min) is not exhausted, so the 429 comes from the per-account limit.
+    assert statuses[:10] == [401] * 10
+    assert statuses[10] == 429
+
+    other_account = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "nobody@acctrl.io", "password": "wrong", "tenant_slug": "acct-rl"},
+    )
+    assert other_account.status_code == 401
+
+
+def test_rate_limit_identity_prefers_user_for_authenticated_scopes() -> None:
+    from src.core.rate_limit import _client_identity
+    from src.core.security import create_access_token
+    from starlette.requests import Request
+
+    token = create_access_token(user_id="u-123", tenant_id="t-1", role="sales_rep")
+
+    def make(headers: list[tuple[bytes, bytes]]) -> Request:
+        return Request({"type": "http", "headers": headers, "client": ("10.0.0.9", 1234)})
+
+    assert _client_identity(make([(b"authorization", f"Bearer {token}".encode())]), "user") == "user:u-123"
+    assert _client_identity(make([(b"authorization", b"Bearer not-a-jwt")]), "user") == "ip:10.0.0.9"
+    assert _client_identity(make([(b"authorization", f"Bearer {token}".encode())]), "ip") == "ip:10.0.0.9"

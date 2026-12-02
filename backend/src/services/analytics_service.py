@@ -10,8 +10,9 @@ import uuid
 from collections import defaultdict
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.entities import Contact, Deal, DealStageHistory, PipelineSnapshot, PipelineStage
@@ -34,6 +35,23 @@ _TWO_DEC = Decimal("0.01")
 _ZERO = Decimal("0.00")
 
 
+def _scope_owner(stmt: Select, owner_column: Any, owner_ids: set[uuid.UUID] | None) -> Select:
+    """Restricts a query to records owned by `owner_ids`; `None` means tenant-wide visibility."""
+    if owner_ids is None:
+        return stmt
+    return stmt.where(owner_column.in_(owner_ids))
+
+
+def _scope_deal_ref(
+    stmt: Select, deal_id_column: Any, tenant_id: uuid.UUID, owner_ids: set[uuid.UUID] | None
+) -> Select:
+    """Restricts rows that reference a deal (history, snapshots) to deals the caller can see."""
+    if owner_ids is None:
+        return stmt
+    visible_deals = select(Deal.id).where(Deal.tenant_id == tenant_id, Deal.owner_id.in_(owner_ids))
+    return stmt.where(deal_id_column.in_(visible_deals))
+
+
 def _q2(value: Decimal) -> Decimal:
     return value.quantize(_TWO_DEC, rounding=ROUND_HALF_UP)
 
@@ -48,14 +66,19 @@ async def compute_forecast_analytics(
     *,
     quota_usd: Decimal | None = None,
     stale_days_threshold: int = 14,
+    owner_ids: set[uuid.UUID] | None = None,
 ) -> ForecastAnalyticsResponse:
     """Compute exact USD forecast breakdown, sales velocity, quota coverage & risk radar."""
     deals = list(
         (
             await db.scalars(
-                select(Deal).where(
-                    Deal.tenant_id == tenant_id,
-                    Deal.deleted_at.is_(None),
+                _scope_owner(
+                    select(Deal).where(
+                        Deal.tenant_id == tenant_id,
+                        Deal.deleted_at.is_(None),
+                    ),
+                    Deal.owner_id,
+                    owner_ids,
                 )
             )
         ).all()
@@ -231,6 +254,7 @@ async def compute_forecast_analytics(
 async def compute_funnel_analytics(
     db: AsyncSession,
     tenant_id: uuid.UUID,
+    owner_ids: set[uuid.UUID] | None = None,
 ) -> FunnelAnalyticsResponse:
     """Compute stage-to-stage conversion rates and average dwell days from SCD Type 2 history."""
     stages = list(
@@ -245,18 +269,27 @@ async def compute_funnel_analytics(
     history_rows = list(
         (
             await db.scalars(
-                select(DealStageHistory).where(DealStageHistory.tenant_id == tenant_id)
+                _scope_deal_ref(
+                    select(DealStageHistory).where(DealStageHistory.tenant_id == tenant_id),
+                    DealStageHistory.deal_id,
+                    tenant_id,
+                    owner_ids,
+                )
             )
         ).all()
     )
     open_deals = list(
         (
             await db.scalars(
-                select(Deal).where(
-                    Deal.tenant_id == tenant_id,
-                    Deal.deleted_at.is_(None),
-                    Deal.is_won.is_(False),
-                    Deal.is_lost.is_(False),
+                _scope_owner(
+                    select(Deal).where(
+                        Deal.tenant_id == tenant_id,
+                        Deal.deleted_at.is_(None),
+                        Deal.is_won.is_(False),
+                        Deal.is_lost.is_(False),
+                    ),
+                    Deal.owner_id,
+                    owner_ids,
                 )
             )
         ).all()
@@ -320,14 +353,19 @@ async def compute_funnel_analytics(
 async def compute_attribution_analytics(
     db: AsyncSession,
     tenant_id: uuid.UUID,
+    owner_ids: set[uuid.UUID] | None = None,
 ) -> AttributionAnalyticsResponse:
     """Attribute Closed-Won USD revenue and pipeline back to acquisition channels."""
     contacts = list(
         (
             await db.scalars(
-                select(Contact).where(
-                    Contact.tenant_id == tenant_id,
-                    Contact.deleted_at.is_(None),
+                _scope_owner(
+                    select(Contact).where(
+                        Contact.tenant_id == tenant_id,
+                        Contact.deleted_at.is_(None),
+                    ),
+                    Contact.owner_id,
+                    owner_ids,
                 )
             )
         ).all()
@@ -335,9 +373,13 @@ async def compute_attribution_analytics(
     deals = list(
         (
             await db.scalars(
-                select(Deal).where(
-                    Deal.tenant_id == tenant_id,
-                    Deal.deleted_at.is_(None),
+                _scope_owner(
+                    select(Deal).where(
+                        Deal.tenant_id == tenant_id,
+                        Deal.deleted_at.is_(None),
+                    ),
+                    Deal.owner_id,
+                    owner_ids,
                 )
             )
         ).all()
@@ -471,6 +513,7 @@ async def compute_waterfall_bridge(
     tenant_id: uuid.UUID,
     from_date: date,
     to_date: date,
+    owner_ids: set[uuid.UUID] | None = None,
 ) -> WaterfallBridgeResponse:
     """
     Computes the exact Decimal pipeline waterfall bridge between two snapshot dates (T0 -> T1):
@@ -479,9 +522,14 @@ async def compute_waterfall_bridge(
     t0_rows = list(
         (
             await db.scalars(
-                select(PipelineSnapshot).where(
-                    PipelineSnapshot.tenant_id == tenant_id,
-                    PipelineSnapshot.snapshot_date == from_date,
+                _scope_deal_ref(
+                    select(PipelineSnapshot).where(
+                        PipelineSnapshot.tenant_id == tenant_id,
+                        PipelineSnapshot.snapshot_date == from_date,
+                    ),
+                    PipelineSnapshot.deal_id,
+                    tenant_id,
+                    owner_ids,
                 )
             )
         ).all()
@@ -489,9 +537,14 @@ async def compute_waterfall_bridge(
     t1_rows = list(
         (
             await db.scalars(
-                select(PipelineSnapshot).where(
-                    PipelineSnapshot.tenant_id == tenant_id,
-                    PipelineSnapshot.snapshot_date == to_date,
+                _scope_deal_ref(
+                    select(PipelineSnapshot).where(
+                        PipelineSnapshot.tenant_id == tenant_id,
+                        PipelineSnapshot.snapshot_date == to_date,
+                    ),
+                    PipelineSnapshot.deal_id,
+                    tenant_id,
+                    owner_ids,
                 )
             )
         ).all()
@@ -572,15 +625,20 @@ async def compute_waterfall_bridge(
 async def compute_win_loss_analytics(
     db: AsyncSession,
     tenant_id: uuid.UUID,
+    owner_ids: set[uuid.UUID] | None = None,
 ) -> WinLossAnalyticsResponse:
     """Aggregates Closed-Lost deals by structured loss category, competitor, and missing feature."""
     lost_deals = list(
         (
             await db.scalars(
-                select(Deal).where(
-                    Deal.tenant_id == tenant_id,
-                    Deal.deleted_at.is_(None),
-                    Deal.is_lost.is_(True),
+                _scope_owner(
+                    select(Deal).where(
+                        Deal.tenant_id == tenant_id,
+                        Deal.deleted_at.is_(None),
+                        Deal.is_lost.is_(True),
+                    ),
+                    Deal.owner_id,
+                    owner_ids,
                 )
             )
         ).all()

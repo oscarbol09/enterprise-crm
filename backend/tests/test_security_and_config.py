@@ -167,12 +167,24 @@ def test_settings_rejects_weak_secrets_in_production(monkeypatch: pytest.MonkeyP
             ALLOW_OFFLINE_AI_STUB=True,
         )
 
+    for weak_db_password in (None, "crm_app_dev_pass"):
+        with pytest.raises(ValidationError, match="CRM_APP_DB_PASSWORD"):
+            Settings(
+                _env_file=None,
+                ENVIRONMENT="production",
+                JWT_SECRET_KEY=strong_jwt,
+                APPLICATION_ENCRYPTION_KEY_B64=strong_aes,
+                ALLOWED_HOSTS=["https://crm.acme.io"],
+                CRM_APP_DB_PASSWORD=weak_db_password,
+            )
+
     prod_ok = Settings(
         _env_file=None,
         ENVIRONMENT="production",
         JWT_SECRET_KEY=strong_jwt,
         APPLICATION_ENCRYPTION_KEY_B64=strong_aes,
         ALLOWED_HOSTS=["https://crm.acme.io"],
+        CRM_APP_DB_PASSWORD="a-long-random-runtime-db-password",
     )
     assert prod_ok.allow_offline_stub is False
     assert prod_ok.cookie_secure is True
