@@ -5,15 +5,16 @@ MCP Tools Discovery & Execution Router for Authenticated Agents.
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.dependencies import get_current_user, get_tenant_db, require_roles
+from src.core.dependencies import get_tenant_db, get_verified_user, require_roles
 from src.schemas.crm import AuthenticatedUser, MCPExecuteRequest, MCPToolResponse
 from src.services.mcp_crm_server import CRM_MCP_TOOLS, MCPAgentExecutionEngine
+from src.services.rbac_service import get_visible_owner_ids
 
 router = APIRouter(prefix="/mcp", tags=["Model Context Protocol (MCP)"])
 
 
 @router.get("/tools", response_model=list[MCPToolResponse], status_code=status.HTTP_200_OK)
-async def list_mcp_tools(current_user: AuthenticatedUser = Depends(get_current_user)):
+async def list_mcp_tools(current_user: AuthenticatedUser = Depends(get_verified_user)):
     return [MCPToolResponse(**t.model_dump()) for t in CRM_MCP_TOOLS]
 
 
@@ -29,4 +30,5 @@ async def execute_mcp_tool(
         tenant_id=current_user.tenant_id,
         user_id=current_user.id,
         db=db,
+        owner_ids=await get_visible_owner_ids(db, current_user),
     )

@@ -17,7 +17,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, update
+from sqlalchemy import Select, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.entities import (
@@ -67,6 +67,12 @@ _VALID_LIFECYCLE_STAGES = {
     "customer",
     "churned",
 }
+
+
+def _scope_owner(stmt: Select, owner_column: Any, owner_ids: set[uuid.UUID] | None) -> Select:
+    if owner_ids is None:
+        return stmt
+    return stmt.where(owner_column.in_(owner_ids))
 
 
 def sanitize_cell_for_export(value: Any) -> str:
@@ -551,8 +557,12 @@ async def export_entity_csv(
     db: AsyncSession,
     tenant_id: uuid.UUID,
     entity: str,
+    owner_ids: set[uuid.UUID] | None = None,
 ) -> str:
-    """Export tenant-scoped CRM entities to CSV with strict Formula Injection neutralization."""
+    """
+    Export tenant-scoped CRM entities to CSV with strict Formula Injection neutralization.
+    `owner_ids` restricts rows to the caller's visible owners; `None` exports the whole tenant.
+    """
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
 
@@ -574,9 +584,11 @@ async def export_entity_csv(
         rows = list(
             (
                 await db.scalars(
-                    select(Contact)
-                    .where(Contact.tenant_id == tenant_id, Contact.deleted_at.is_(None))
-                    .order_by(Contact.created_at.desc())
+                    _scope_owner(
+                        select(Contact).where(Contact.tenant_id == tenant_id, Contact.deleted_at.is_(None)),
+                        Contact.owner_id,
+                        owner_ids,
+                    ).order_by(Contact.created_at.desc())
                 )
             ).all()
         )
@@ -616,9 +628,11 @@ async def export_entity_csv(
         deal_rows = list(
             (
                 await db.scalars(
-                    select(Deal)
-                    .where(Deal.tenant_id == tenant_id, Deal.deleted_at.is_(None))
-                    .order_by(Deal.created_at.desc())
+                    _scope_owner(
+                        select(Deal).where(Deal.tenant_id == tenant_id, Deal.deleted_at.is_(None)),
+                        Deal.owner_id,
+                        owner_ids,
+                    ).order_by(Deal.created_at.desc())
                 )
             ).all()
         )
@@ -655,9 +669,11 @@ async def export_entity_csv(
         acc_rows = list(
             (
                 await db.scalars(
-                    select(Account)
-                    .where(Account.tenant_id == tenant_id, Account.deleted_at.is_(None))
-                    .order_by(func.lower(Account.name).asc())
+                    _scope_owner(
+                        select(Account).where(Account.tenant_id == tenant_id, Account.deleted_at.is_(None)),
+                        Account.owner_id,
+                        owner_ids,
+                    ).order_by(func.lower(Account.name).asc())
                 )
             ).all()
         )

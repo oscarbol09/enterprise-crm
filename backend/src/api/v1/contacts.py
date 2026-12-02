@@ -11,7 +11,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.dependencies import get_current_user, get_tenant_db, require_roles
+from src.core.dependencies import get_tenant_db, get_verified_user, require_roles
 from src.models.entities import (
     Account,
     CompanyAffiliation,
@@ -64,7 +64,7 @@ async def list_contacts(
     cf_value: str | None = Query(default=None, max_length=255),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=200),
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     stmt = select(Contact).where(
@@ -239,7 +239,7 @@ async def create_contact(
 )
 async def get_contact(
     contact_id: uuid.UUID,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     contact = await db.scalar(
@@ -420,7 +420,7 @@ async def restore_contact(
 )
 async def list_contact_affiliations(
     contact_id: uuid.UUID,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     contact = await db.scalar(
@@ -454,7 +454,7 @@ async def get_contact_timeline(
     contact_id: uuid.UUID,
     cursor: str | None = Query(default=None),
     limit: int = Query(default=30, ge=1, le=100),
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     contact = await db.scalar(

@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
 from src.core.database import get_raw_db
-from src.core.dependencies import get_current_user, get_tenant_db, require_roles
+from src.core.dependencies import get_tenant_db, get_verified_user, require_roles
 from src.core.rate_limit import rate_limit
 from src.models.entities import Tenant
 from src.schemas.crm import (
@@ -165,7 +165,7 @@ async def logout(
     summary="Return currently authenticated user and tenant context",
 )
 async def get_me(
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     tenant = await db.scalar(select(Tenant).where(Tenant.id == current_user.tenant_id))
@@ -187,7 +187,7 @@ async def get_me(
     summary="Fetch tenant RBAC visibility mode and email sync privacy domains",
 )
 async def get_workspace_settings(
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     tenant = await db.scalar(select(Tenant).where(Tenant.id == current_user.tenant_id))

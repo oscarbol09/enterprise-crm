@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.dependencies import get_current_user, get_tenant_db, require_roles
+from src.core.dependencies import get_tenant_db, get_verified_user, require_roles
 from src.models.entities import (
     Contact,
     Deal,
@@ -62,6 +62,21 @@ router = APIRouter(prefix="/deals", tags=["Deals & Sales Pipeline"])
 _WRITE_ROLES = ["admin", "sales_manager", "sales_rep"]
 
 
+async def _get_visible_deal(db: AsyncSession, current_user: AuthenticatedUser, deal_id: uuid.UUID) -> Deal:
+    """Loads a live deal and enforces the caller's record visibility before any sub-resource read."""
+    deal = await db.scalar(
+        select(Deal).where(
+            Deal.id == deal_id,
+            Deal.tenant_id == current_user.tenant_id,
+            Deal.deleted_at.is_(None),
+        )
+    )
+    if not deal:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Deal {deal_id} not found.")
+    await verify_record_access(db, current_user, deal.owner_id, require_write=False)
+    return deal
+
+
 @router.get(
     "",
     response_model=list[DealResponse],
@@ -75,7 +90,7 @@ async def list_deals(
     cf_value: str | None = Query(default=None, max_length=255),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=200),
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     stmt = select(Deal).where(
@@ -356,18 +371,10 @@ async def update_deal(
 )
 async def get_deal_playbook(
     deal_id: uuid.UUID,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    deal = await db.scalar(
-        select(Deal).where(
-            Deal.id == deal_id,
-            Deal.tenant_id == current_user.tenant_id,
-            Deal.deleted_at.is_(None),
-        )
-    )
-    if not deal:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Deal {deal_id} not found.")
+    deal = await _get_visible_deal(db, current_user, deal_id)
 
     stage = await db.scalar(
         select(PipelineStage).where(
@@ -410,7 +417,7 @@ async def get_deal_playbook(
     summary="List pipeline stages for current tenant",
 )
 async def list_pipeline_stages(
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     stmt = (
@@ -471,6 +478,7 @@ async def add_deal_participant(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Contact {payload.contact_id} not found.",
         )
+    await verify_record_access(db, current_user, contact.owner_id, require_write=False)
 
     participant = DealParticipant(
         id=uuid.uuid4(),
@@ -503,18 +511,10 @@ async def add_deal_participant(
 )
 async def list_deal_participants(
     deal_id: uuid.UUID,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    deal_exists = await db.scalar(
-        select(Deal.id).where(
-            Deal.id == deal_id,
-            Deal.tenant_id == current_user.tenant_id,
-            Deal.deleted_at.is_(None),
-        )
-    )
-    if not deal_exists:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Deal {deal_id} not found.")
+    await _get_visible_deal(db, current_user, deal_id)
 
     rows = await db.scalars(
         select(DealParticipant)
@@ -535,18 +535,10 @@ async def list_deal_participants(
 )
 async def get_deal_stage_history(
     deal_id: uuid.UUID,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    deal_exists = await db.scalar(
-        select(Deal.id).where(
-            Deal.id == deal_id,
-            Deal.tenant_id == current_user.tenant_id,
-            Deal.deleted_at.is_(None),
-        )
-    )
-    if not deal_exists:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Deal {deal_id} not found.")
+    await _get_visible_deal(db, current_user, deal_id)
 
     rows = await db.scalars(
         select(DealStageHistory)
@@ -567,18 +559,10 @@ async def get_deal_stage_history(
 )
 async def list_deal_interactions(
     deal_id: uuid.UUID,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    deal_exists = await db.scalar(
-        select(Deal.id).where(
-            Deal.id == deal_id,
-            Deal.tenant_id == current_user.tenant_id,
-            Deal.deleted_at.is_(None),
-        )
-    )
-    if not deal_exists:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Deal {deal_id} not found.")
+    await _get_visible_deal(db, current_user, deal_id)
 
     interactions = await db.scalars(
         select(Interaction)
