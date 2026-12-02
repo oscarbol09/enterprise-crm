@@ -183,6 +183,9 @@ jobs:
           build-args: ${{ matrix.build_args }}
           cache-from: type=gha,scope=${{ matrix.component }}
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+          # Always rebuild the runtime stage so its OS upgrade step pulls current
+          # security patches instead of replaying a stale cached layer.
+          no-cache-filters: runner
 
       - name: Verify non-root container UID
         run: |

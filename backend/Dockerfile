@@ -37,8 +37,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH="/home/appuser/.local/bin:$PATH" \
     PORT=8000
 
-# Install runtime libpq only (no compiler tools in production image)
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Pull Debian security updates the base image has not picked up yet, then
+# install runtime libpq only (no compiler tools in production image)
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     libpq5 \
     curl \
     && rm -rf /var/lib/apt/lists/*
