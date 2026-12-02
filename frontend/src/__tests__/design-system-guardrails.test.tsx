@@ -117,8 +117,10 @@ describe("Design System & Copywriting Guardrails", () => {
     const globalsCss = fs.readFileSync(path.join(srcRoot, "app", "globals.css"), "utf8");
     const layoutTsx = fs.readFileSync(path.join(srcRoot, "app", "layout.tsx"), "utf8");
 
-    expect(layoutTsx).toContain("IBM_Plex_Sans");
-    expect(layoutTsx).toContain("IBM_Plex_Mono");
+    expect(layoutTsx).toContain('from "next/font/local"');
+    expect(layoutTsx).not.toContain("next/font/google");
+    expect(layoutTsx).toContain("./fonts/ibm-plex-sans-latin-400-normal.woff2");
+    expect(layoutTsx).toContain("./fonts/ibm-plex-mono-latin-400-normal.woff2");
     expect(globalsCss).toContain("--primary: 168 58% 26%");
     expect(globalsCss).toContain("::selection");
     expect(globalsCss).toContain("caret-color");
