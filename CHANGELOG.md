@@ -11,6 +11,7 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 - The `crm_app` database password is no longer committed: `python -m src.core.db_bootstrap` provisions and rotates it from `CRM_APP_DB_PASSWORD`, which must be non-default in staging/production.
 
 ### Changed
+- Relicensed the project from PolyForm Noncommercial 1.0.0 to `AGPL-3.0-only`, with a separate commercial license available from the maintainer (`LICENSING.md`). Contribution terms in `CONTRIBUTING.md` now include the grant needed to offer contributions under both licenses.
 - Alembic is the only schema source. `database/schema.sql` was removed and Docker Compose runs a one-shot `migrate` service (`db_bootstrap` + `alembic upgrade head`) before the backend starts.
 - The AI copilot and BYOK vault are disabled by default behind `FEATURE_AI_COPILOT` / `NEXT_PUBLIC_FEATURE_AI_COPILOT`; `litellm` moved to the optional `requirements-ai.txt`.
 - Backend dependencies are locked with hashes (`requirements*.in` → `requirements*.txt`) and installed with `--require-hashes` in Docker and CI.

@@ -3,6 +3,7 @@ name = "enterprise-crm-backend"
 version = "1.0.0"
 description = "Multi-Tenant Enterprise CRM Backend with PostgreSQL RLS, BYOK Vault, and Agentic AI Copilot"
 requires-python = ">=3.12"
+license = "AGPL-3.0-only"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

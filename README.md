@@ -186,4 +186,4 @@ npm run build
 
 - Contributions: read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md) first.
 - Vulnerabilities: report them privately as described in [SECURITY.md](SECURITY.md), not in public issues.
-- License: [PolyForm Noncommercial 1.0.0](LICENSE). You may use, modify, and share the code for noncommercial purposes (personal use, study, research, hobby projects, and noncommercial organizations). Commercial use requires separate permission from the maintainer. This is a source-available license, not an OSI-approved open source license, so GitHub may show it as "Other".
+- License: dual-licensed. The source is available under the [GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`): you may use, modify, self-host, and redistribute it, but if you offer a modified version to users over a network you must publish your changes under the same license. Organizations that want to embed or operate the CRM without the AGPL obligations can obtain a commercial license from the maintainer; see [LICENSING.md](LICENSING.md).
