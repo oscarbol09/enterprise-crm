@@ -69,7 +69,7 @@ Holding a PostgreSQL transaction open across an external LLM HTTP call starves c
 2. **Phase 2 (Zero DB Locks Held)**: Strip prompt-injection delimiters (`xml_tags` case-insensitive + HTML escaping), call the configured LLM provider through `litellm` with strict Pydantic v2 JSON validation (`LLMAnalysisOutput`). If live inference fails, return structured error `502` rather than fabricating synthetic stub responses (`_call_provider_STUB` only runs in explicit non-production `ALLOW_OFFLINE_AI_STUB=true` testing/development modes when no live key exists).
 3. **Phase 3 (Short Write Session)**: Persist redacted `Interaction`, log telemetry + SHA-256 prompt digest in `ai_audit_logs`, and queue suggested mutations (`create_task`, `move_deal_stage`, etc.) as `pending_review` rows in `ai_proposals`.
 
-Provider model identifiers come from the `GEMINI_MODEL`, `ANTHROPIC_MODEL`, and `OPENAI_MODEL` environment settings. The response parser accepts either plain JSON or JSON inside a Markdown code fence, including when the provider adds conversational text around that fence; every payload still must pass `LLMAnalysisOutput` validation.
+`MultiModelRouter.model_for()` maps each provider to its LiteLLM model id through the `GEMINI_MODEL`, `ANTHROPIC_MODEL` and `OPENAI_MODEL` settings and rejects unknown providers. Replies are not trusted to be bare JSON (Claude has no JSON response mode): `parse_llm_analysis_json()` decodes each JSON object embedded in the reply, whatever Markdown or prose surrounds it, and keeps the first one that validates against `LLMAnalysisOutput`. If none does, the request fails with `502` and the validation error is logged.
 
 ### Proposal Approval & Real Execution
 

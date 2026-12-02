@@ -24,9 +24,17 @@ This repository demonstrates an isolated reference architecture combining:
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for sequence diagrams, database policies, and failure boundaries.
 
-## LLM Model Selection
+## AI Copilot (Optional)
 
-The copilot is off by default. To enable it set `FEATURE_AI_COPILOT=true` (backend, which also makes Docker install `requirements-ai.txt`) and `NEXT_PUBLIC_FEATURE_AI_COPILOT=true` (frontend build). The Copilot uses the model configured for the selected provider. Set GEMINI_MODEL, ANTHROPIC_MODEL, or OPENAI_MODEL in the backend environment to override the defaults shown in .env.example. These model settings apply to both tenant BYOK credentials and global provider keys.
+Disabled by default. Turning it on takes two flags: `FEATURE_AI_COPILOT=true` for the backend (Docker then also installs `requirements-ai.txt`) and `NEXT_PUBLIC_FEATURE_AI_COPILOT=true` when building the frontend.
+
+| Provider | Model setting | Default |
+| :--- | :--- | :--- |
+| Gemini | `GEMINI_MODEL` | `gemini/gemini-3.8-flash` |
+| Claude | `ANTHROPIC_MODEL` | `claude-sonnet-4-20250514` |
+| OpenAI | `OPENAI_MODEL` | `gpt-4o` |
+
+Values are LiteLLM model ids. The same model is used whether the call runs on a tenant's own key or on the global one.
 
 ## Quickstart (Docker Compose)
 
