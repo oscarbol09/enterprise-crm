@@ -509,16 +509,22 @@ async def rollback_import_batch(
         reverted_deals = len(deal_uuids)
 
     if contact_uuids:
-        await db.execute(
-            update(Contact)
-            .where(
-                Contact.tenant_id == tenant_id,
-                Contact.id.in_(contact_uuids),
-                Contact.deleted_at.is_(None),
-            )
-            .values(deleted_at=now)
+        contacts_to_revert = list(
+            (
+                await db.scalars(
+                    select(Contact).where(
+                        Contact.tenant_id == tenant_id,
+                        Contact.id.in_(contact_uuids),
+                        Contact.deleted_at.is_(None),
+                    )
+                )
+            ).all()
         )
-        reverted_contacts = len(contact_uuids)
+        for contact in contacts_to_revert:
+            contact.deleted_at = now
+            if "#deleted-" not in contact.email:
+                contact.email = f"{contact.email}#deleted-{contact.id.hex[:8]}"
+        reverted_contacts = len(contacts_to_revert)
 
     if account_uuids:
         await db.execute(

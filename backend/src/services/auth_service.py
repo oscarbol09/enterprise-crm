@@ -7,7 +7,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import structlog
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
@@ -60,7 +60,11 @@ async def lookup_tenant_by_slug(session: AsyncSession, slug: str) -> tuple[uuid.
             )
         ).first()
     else:
-        row = (await session.execute(select(Tenant.id, Tenant.is_active).where(Tenant.slug == slug))).first()
+        row = (
+            await session.execute(
+                select(Tenant.id, Tenant.is_active).where(func.lower(Tenant.slug) == slug.strip().lower())
+            )
+        ).first()
     return (row[0], bool(row[1])) if row else None
 
 

@@ -66,6 +66,18 @@ async def test_csv_bundled_import_and_full_batch_rollback(client: AsyncClient):
     rb_again = await client.post(f"/api/v1/data/imports/{batch_id}/rollback", headers=headers)
     assert rb_again.status_code == 409
 
+    # Re-importing the exact same CSV after rollback must succeed without email unique conflicts
+    reimport = await client.post(
+        "/api/v1/data/contacts/import",
+        json={"csv_content": csv_payload, "dry_run": False, "dedupe_strategy": "skip"},
+        headers=headers,
+    )
+    assert reimport.status_code == 200, reimport.text
+    reimport_body = reimport.json()
+    assert reimport_body["created_count"] == 2
+    assert reimport_body["accounts_auto_created"] == 1
+    assert reimport_body["deals_created_count"] == 2
+
 
 @pytest.mark.asyncio
 async def test_reps_roll_back_only_their_own_import_batches(

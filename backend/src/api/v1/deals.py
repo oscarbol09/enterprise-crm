@@ -314,10 +314,13 @@ async def update_deal(
     await verify_record_access(db, current_user, deal.owner_id, require_write=True)
 
     updates = payload.model_dump(exclude_unset=True)
-    if "exchange_rate_to_usd" in updates and (deal.is_won or deal.is_lost):
+    if (deal.is_won or deal.is_lost) and (
+        "exchange_rate_to_usd" in updates
+        or ("currency" in updates and updates["currency"] != deal.currency)
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Cannot modify historical exchange rate on a closed deal.",
+            detail="Cannot modify currency or historical exchange rate on a closed deal.",
         )
 
     current_stage = await db.scalar(
@@ -346,10 +349,13 @@ async def update_deal(
     ):
         deal.close_date_push_count += 1
 
+    previous_currency = deal.currency
     for field, value in updates.items():
+        if field == "source_channel" and isinstance(value, str):
+            value = value.lower()
         setattr(deal, field, value)
 
-    if "currency" in updates and "exchange_rate_to_usd" not in updates:
+    if "currency" in updates and updates["currency"] != previous_currency and "exchange_rate_to_usd" not in updates:
         deal.exchange_rate_to_usd = resolve_exchange_rate_to_usd(deal.currency, None)
     elif "exchange_rate_to_usd" in updates and updates["exchange_rate_to_usd"] is not None:
         deal.exchange_rate_to_usd = resolve_exchange_rate_to_usd(
@@ -491,9 +497,9 @@ async def add_deal_participant(
     )
     db.add(participant)
     try:
-        await db.flush()
+        async with db.begin_nested():
+            await db.flush()
     except IntegrityError as exc:
-        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Contact is already a participant in this deal.",
