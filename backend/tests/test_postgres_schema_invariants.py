@@ -12,6 +12,7 @@ import uuid
 import asyncpg
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 from src.core.database import Base
 from src.core.db_bootstrap import APP_ROLE, _asyncpg_dsn, provision_app_role
@@ -81,6 +82,37 @@ async def test_every_tenant_table_enforces_forced_rls_with_check() -> None:
         qual, with_check = policies.get(table, (None, None))
         assert qual and "get_current_tenant_id()" in qual, f"{table} lacks a tenant USING clause"
         assert with_check and "get_current_tenant_id()" in with_check, f"{table} lacks WITH CHECK"
+
+
+@pytest.mark.parametrize(("role", "accepted"), [("sales_manager", True), ("superadmin", False), ("", False)])
+async def test_users_role_accepts_only_known_roles(role: str, accepted: bool) -> None:
+    assert POSTGRES_URL is not None
+    tenant_id = uuid.uuid4()
+    engine = create_async_engine(POSTGRES_URL)
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(
+                text("SELECT set_config('app.current_tenant_id', :t, true)"), {"t": str(tenant_id)}
+            )
+            await conn.execute(
+                text("INSERT INTO tenants (id, name, slug) VALUES (:id, 'Role check', :slug)"),
+                {"id": tenant_id, "slug": f"role-{tenant_id.hex[:10]}"},
+            )
+            insert = conn.execute(
+                text(
+                    "INSERT INTO users (tenant_id, email, password_hash, full_name, role) "
+                    "VALUES (:t, 'role@check.io', 'x', 'Role Check', :role)"
+                ),
+                {"t": tenant_id, "role": role},
+            )
+            if accepted:
+                await insert
+            else:
+                with pytest.raises(IntegrityError, match="ck_users_role"):
+                    await insert
+            await conn.rollback()
+    finally:
+        await engine.dispose()
 
 
 async def test_runtime_role_cannot_bypass_rls() -> None:

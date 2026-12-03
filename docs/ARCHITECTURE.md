@@ -34,7 +34,7 @@ flowchart LR
 
 ### Record Visibility Inside a Tenant
 
-RLS separates tenants; `rbac_service.py` separates people inside one. `admin` and `sales_manager` see the whole tenant. For other roles the workspace setting `record_visibility_mode` (`all`, `team`, `owner_only`) yields a set of visible owner ids, and every read path applies it: list and detail routes, deal sub-resources, tasks (assignee or creator), analytics aggregates, CSV export, MCP tools and copilot search. `readonly` cannot export. CSV import rollback is limited to the batch's importer unless the caller is `admin` or `sales_manager`; anyone else gets `404` for a colleague's batch. `enforce_owner_write_guard` additionally limits writes to the record owner. `tests/test_rbac_visibility_matrix.py` exercises each route.
+RLS separates tenants; `rbac_service.py` separates people inside one. There are four roles, enforced by the `ck_users_role` check constraint: `admin`, `sales_manager`, `sales_rep` and `readonly`. `admin` and `sales_manager` see the whole tenant. For other roles the workspace setting `record_visibility_mode` (`all`, `team`, `owner_only`) yields a set of visible owner ids, and every read path applies it: list and detail routes, deal sub-resources, tasks (assignee or creator), analytics aggregates, CSV export, MCP tools and copilot search. `readonly` cannot export. CSV import rollback is limited to the batch's importer unless the caller is `admin` or `sales_manager`; anyone else gets `404` for a colleague's batch. `enforce_owner_write_guard` additionally limits writes to the record owner. `tests/test_rbac_visibility_matrix.py` exercises each route.
 
 ## 3. Authentication, Refresh Rotation & Reuse Detection
 
