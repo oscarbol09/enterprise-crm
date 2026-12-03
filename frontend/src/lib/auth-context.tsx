@@ -9,6 +9,7 @@ import {
   refreshSessionSafe,
   registerWorkspace,
   setAccessToken,
+  subscribeSessionRefresh,
 } from "./api-client";
 
 interface AuthContextValue {
@@ -26,6 +27,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserInfo | null>(null);
   const [accessToken, setTokenState] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+
+  useEffect(() => {
+    return subscribeSessionRefresh((refreshed) => {
+      if (refreshed) {
+        setUser(refreshed.user);
+        setTokenState(refreshed.access_token);
+      } else {
+        setUser(null);
+        setTokenState(null);
+      }
+    });
+  }, []);
 
   useEffect(() => {
     let active = true;

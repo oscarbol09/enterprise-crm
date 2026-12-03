@@ -11,6 +11,10 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 - The `crm_app` database password is no longer committed: `python -m src.core.db_bootstrap` provisions and rotates it from `CRM_APP_DB_PASSWORD`, which must be non-default in staging/production.
 - Frontend dev dependency `cross-spawn` updated to 7.1.2 for GHSA-ghv9-86vm-4v8m (command injection on Windows when spawning batch files).
 - The backend runtime image now applies pending Debian security updates (`apt-get upgrade`), and CI always rebuilds the runtime stage of both images so Trivy scans current OS patches instead of a cached layer.
+- The `tenants` table is under forced RLS (migration `0004`): `crm_app` only sees and updates the bound workspace and can no longer delete workspaces. Registration and login by slug resolve the workspace through the new `lookup_tenant_by_slug` function.
+- A sales rep can only roll back CSV import batches they created; `admin` and `sales_manager` can still roll back any batch. A colleague's batch answers `404`.
+- `users.role` only accepts `admin`, `sales_manager`, `sales_rep` or `readonly` (constraint `ck_users_role`, migration `0005`), so an unknown role can no longer reach the permission checks.
+- Company affiliation endpoints (`/contacts/{id}/affiliations`, `/accounts/{id}/affiliations`) and `/ai/proposals` now enforce workspace `record_visibility_mode` (`owner_only` / `team`) consistently.
 
 ### Changed
 - Relicensed the project from PolyForm Noncommercial 1.0.0 to `AGPL-3.0-only`, with a separate commercial license available from the maintainer (`LICENSING.md`). Contribution terms in `CONTRIBUTING.md` now include the grant needed to offer contributions under both licenses.
@@ -34,7 +38,10 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 - Per-provider LLM model ids are read from `GEMINI_MODEL`, `ANTHROPIC_MODEL` and `OPENAI_MODEL`; an unknown provider is a configuration error instead of silently using a Gemini model.
 
 ### Fixed
+- Migration `0001` no longer enables the unused `uuid-ossp` extension (UUIDs come from the built-in `gen_random_uuid()`), so it runs on PostgreSQL builds that ship without it.
 - Copilot replies wrapped in Markdown blocks or surrounded by prose are now parsed: the first embedded JSON object that passes `LLMAnalysisOutput` validation is used.
+- Closed deals now reject currency changes (`409 Conflict`) and preserve their locked `exchange_rate_to_usd` when `currency` is sent unchanged; CSV batch rollbacks release soft-deleted contact emails so re-importing the same CSV succeeds, and `POST /contacts/{id}/restore` returns `409 Conflict` when an active contact already uses that email.
+- Frontend API requests passing an in-memory `accessToken` now trigger a single silent `/auth/refresh` retry on `401` and synchronize `AuthContext` state, including CSV exports.
 
 ## [1.0.0] - 2026-11-20
 

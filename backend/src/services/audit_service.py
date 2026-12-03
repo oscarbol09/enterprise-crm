@@ -8,10 +8,13 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+import structlog
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.entities import Contact, Deal, EntityAuditLog, Interaction
+
+logger = structlog.get_logger(__name__)
 
 
 async def record_entity_audit(
@@ -101,7 +104,8 @@ def decode_timeline_cursor(cursor: str) -> tuple[datetime, uuid.UUID] | None:
         ts = datetime.fromisoformat(data["ts"])
         item_id = uuid.UUID(data["id"])
         return ts, item_id
-    except Exception:
+    except Exception as exc:
+        logger.warning("Ignoring invalid pagination cursor", error=str(exc))
         return None
 
 

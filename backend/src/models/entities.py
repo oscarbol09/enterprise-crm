@@ -12,6 +12,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -34,6 +35,10 @@ Vector768Variant = Vector(768).with_variant(JSON(), "sqlite")
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+# Mirrors the ck_users_role constraint from migration 0005.
+USER_ROLES = ("admin", "sales_manager", "sales_rep", "readonly")
 
 
 class Tenant(Base):
@@ -65,7 +70,10 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
-    __table_args__ = (UniqueConstraint("tenant_id", "email", name="uq_tenant_user_email"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "email", name="uq_tenant_user_email"),
+        CheckConstraint(f"role IN ({', '.join(repr(r) for r in USER_ROLES)})", name="ck_users_role"),
+    )
 
 
 class RefreshToken(Base):

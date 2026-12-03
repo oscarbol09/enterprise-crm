@@ -9,6 +9,7 @@ import {
   createContact,
   createDeal,
   deleteContact,
+  exportEntityCsv,
   fetchAIProposals,
   fetchContacts,
   fetchCurrentUser,
@@ -23,6 +24,7 @@ import {
   rejectAIProposal,
   runSemanticSearch,
   setAccessToken,
+  subscribeSessionRefresh,
   summarizeInteraction,
 } from "../lib/api-client";
 
@@ -113,6 +115,82 @@ describe("api-client", () => {
     const contacts = await fetchContacts();
     expect(contacts).toEqual([]);
     expect(callCount).toBe(2);
+  });
+
+  it("performs silent refresh even when an explicit token is passed and syncs listeners", async () => {
+    setAccessToken("expired-explicit-token");
+    let callCount = 0;
+
+    server.use(
+      http.get(`${API_BASE_URL}/contacts`, ({ request }) => {
+        callCount += 1;
+        if (request.headers.get("authorization") === "Bearer rotated-token") {
+          return HttpResponse.json([]);
+        }
+        return HttpResponse.json({ detail: "Token expired" }, { status: 401 });
+      }),
+      http.post(`${API_BASE_URL}/auth/refresh`, () =>
+        HttpResponse.json({
+          access_token: "rotated-token",
+          token_type: "bearer",
+          expires_in: 900,
+          refresh_token: "rt-3",
+          user: {
+            id: "u-1",
+            tenant_id: "t-1",
+            email: "admin@acme.io",
+            full_name: "Admin",
+            role: "admin",
+          },
+        })
+      )
+    );
+
+    let notifiedToken: string | null = null;
+    const unsubscribe = subscribeSessionRefresh((auth) => {
+      notifiedToken = auth?.access_token ?? null;
+    });
+
+    try {
+      const contacts = await fetchContacts("expired-explicit-token");
+      expect(contacts).toEqual([]);
+      expect(callCount).toBe(2);
+      expect(getAccessToken()).toBe("rotated-token");
+      expect(notifiedToken).toBe("rotated-token");
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("retries exportEntityCsv after a silent refresh on 401", async () => {
+    setAccessToken("expired-token");
+    server.use(
+      http.get(`${API_BASE_URL}/data/export/contacts`, ({ request }) => {
+        if (request.headers.get("authorization") === "Bearer csv-fresh-token") {
+          return HttpResponse.text("id,email\nc-1,ana@acme.io\n");
+        }
+        return HttpResponse.json({ detail: "Token expired" }, { status: 401 });
+      }),
+      http.post(`${API_BASE_URL}/auth/refresh`, () =>
+        HttpResponse.json({
+          access_token: "csv-fresh-token",
+          token_type: "bearer",
+          expires_in: 900,
+          refresh_token: "rt-4",
+          user: {
+            id: "u-1",
+            tenant_id: "t-1",
+            email: "admin@acme.io",
+            full_name: "Admin",
+            role: "admin",
+          },
+        })
+      )
+    );
+
+    const csvText = await exportEntityCsv("contacts", "expired-token");
+    expect(csvText).toContain("ana@acme.io");
+    expect(getAccessToken()).toBe("csv-fresh-token");
   });
 
   it("throws ApiError with HTTP status and detail on error responses", async () => {

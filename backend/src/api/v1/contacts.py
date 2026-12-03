@@ -167,9 +167,9 @@ async def create_contact(
     db.add(new_contact)
 
     try:
-        await db.flush()
+        async with db.begin_nested():
+            await db.flush()
     except IntegrityError as exc:
-        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"A contact with email '{normalized_email}' already exists in this tenant.",
@@ -250,6 +250,7 @@ async def get_contact(
     )
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Contact {contact_id} not found.")
+    await verify_record_access(db, current_user, contact.owner_id, require_write=False)
 
     # Follow merged_into_id chain up to 5 hops so legacy bookmarks/webhooks never fail with 404
     hops = 0
@@ -309,6 +310,8 @@ async def update_contact(
         changes_diff["metadata"] = {"new": str(raw_meta)}
 
     for field, value in updates.items():
+        if field == "source_channel" and isinstance(value, str):
+            value = value.lower()
         old_val = getattr(contact, field, None)
         setattr(contact, field, value)
         changes_diff[field] = {
@@ -407,7 +410,14 @@ async def restore_contact(
         actor_user_id=current_user.id,
         changes={"restored_email": restored_email},
     )
-    await db.flush()
+    try:
+        async with db.begin_nested():
+            await db.flush()
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"An active contact with email '{restored_email}' already exists in this tenant.",
+        ) from exc
     await db.refresh(contact)
     return contact
 
@@ -432,6 +442,7 @@ async def list_contact_affiliations(
     )
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Contact {contact_id} not found.")
+    await verify_record_access(db, current_user, contact.owner_id, require_write=False)
 
     rows = await db.scalars(
         select(CompanyAffiliation)
@@ -466,7 +477,6 @@ async def get_contact_timeline(
     )
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Contact {contact_id} not found.")
-
     await verify_record_access(db, current_user, contact.owner_id, require_write=False)
 
     all_interactions = list(

@@ -65,13 +65,30 @@ async def test_multi_currency_normalization_and_historical_exchange_rate_lock(
     assert won_resp.json()["is_won"] is True
     assert won_resp.json()["closed_at"] is not None
 
-    # 4. Attempting to alter exchange_rate_to_usd on a closed deal must be rejected with 409
+    # 4. Attempting to alter exchange_rate_to_usd or currency on a closed deal must be rejected with 409
     alter_fx_on_closed = await client.patch(
         f"/api/v1/deals/{eur_deal['id']}",
         headers=headers,
         json={"exchange_rate_to_usd": "1.250000"},
     )
     assert alter_fx_on_closed.status_code == 409
+
+    alter_currency_on_closed = await client.patch(
+        f"/api/v1/deals/{eur_deal['id']}",
+        headers=headers,
+        json={"currency": "USD"},
+    )
+    assert alter_currency_on_closed.status_code == 409
+
+    # Sending the same currency on a closed deal must not overwrite its locked custom FX rate
+    same_currency_patch = await client.patch(
+        f"/api/v1/deals/{eur_deal['id']}",
+        headers=headers,
+        json={"currency": "EUR", "title": "Contrato Berlín GmbH (Renombrado)"},
+    )
+    assert same_currency_patch.status_code == 200
+    assert float(same_currency_patch.json()["exchange_rate_to_usd"]) == 1.1
+    assert float(same_currency_patch.json()["normalized_amount_usd"]) == 110000.0
 
 
 async def test_merged_entity_transparent_redirect_account_merge_and_soft_delete_restore(
@@ -117,6 +134,18 @@ async def test_merged_entity_transparent_redirect_account_merge_and_soft_delete_
     restore_c = await client.post(f"/api/v1/contacts/{c_target['id']}/restore", headers=headers)
     assert restore_c.status_code == 200
     assert restore_c.json()["email"] == "elena@vance.io"
+
+    # Restoring a soft-deleted contact when an active contact already uses that email must return 409
+    del_again = await client.delete(f"/api/v1/contacts/{c_target['id']}", headers=headers)
+    assert del_again.status_code == 204
+    replacement = await client.post(
+        "/api/v1/contacts",
+        headers=headers,
+        json={"first_name": "Elena", "last_name": "Nueva", "email": "elena@vance.io"},
+    )
+    assert replacement.status_code == 201
+    restore_conflict = await client.post(f"/api/v1/contacts/{c_target['id']}/restore", headers=headers)
+    assert restore_conflict.status_code == 409
 
     # 3. Create two duplicate companies (Accounts), attach a deal to source, and merge accounts
     acc_target = (

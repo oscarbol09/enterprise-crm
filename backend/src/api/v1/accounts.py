@@ -339,6 +339,7 @@ async def create_company_affiliation(
     )
     if not account:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found.")
+    await verify_record_access(db, current_user, account.owner_id, require_write=True)
 
     contact = await db.scalar(
         select(Contact).where(
@@ -349,6 +350,12 @@ async def create_company_affiliation(
     )
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contact not found.")
+    await verify_record_access(
+        db,
+        current_user,
+        contact.owner_id,
+        require_write=(payload.is_primary or contact.account_id is None),
+    )
 
     affiliation = CompanyAffiliation(
         id=uuid.uuid4(),
@@ -368,9 +375,9 @@ async def create_company_affiliation(
         contact.account_id = account.id
 
     try:
-        await db.flush()
+        async with db.begin_nested():
+            await db.flush()
     except IntegrityError as exc:
-        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This contact is already affiliated with this company.",
@@ -391,6 +398,17 @@ async def list_account_affiliations(
     current_user: AuthenticatedUser = Depends(get_verified_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    account = await db.scalar(
+        select(Account).where(
+            Account.id == account_id,
+            Account.tenant_id == current_user.tenant_id,
+            Account.deleted_at.is_(None),
+        )
+    )
+    if not account:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Account {account_id} not found.")
+    await verify_record_access(db, current_user, account.owner_id, require_write=False)
+
     rows = await db.scalars(
         select(CompanyAffiliation)
         .where(

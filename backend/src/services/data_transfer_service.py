@@ -466,14 +466,20 @@ async def rollback_import_batch(
     tenant_id: uuid.UUID,
     actor_user_id: uuid.UUID,
     batch_id: uuid.UUID,
+    only_own_batches: bool,
 ) -> ImportBatchRollbackResponse:
-    """Atomically soft-deletes all accounts, contacts, and deals created by a CSV import batch."""
-    batch = await db.scalar(
-        select(ImportBatch).where(
-            ImportBatch.id == batch_id,
-            ImportBatch.tenant_id == tenant_id,
-        )
+    """Atomically soft-deletes all accounts, contacts, and deals created by a CSV import batch.
+
+    With `only_own_batches` a batch imported by someone else is reported as missing, so a rep
+    can neither undo a colleague's import nor learn that it exists.
+    """
+    stmt = select(ImportBatch).where(
+        ImportBatch.id == batch_id,
+        ImportBatch.tenant_id == tenant_id,
     )
+    if only_own_batches:
+        stmt = stmt.where(ImportBatch.created_by == actor_user_id)
+    batch = await db.scalar(stmt)
     if not batch:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -503,16 +509,22 @@ async def rollback_import_batch(
         reverted_deals = len(deal_uuids)
 
     if contact_uuids:
-        await db.execute(
-            update(Contact)
-            .where(
-                Contact.tenant_id == tenant_id,
-                Contact.id.in_(contact_uuids),
-                Contact.deleted_at.is_(None),
-            )
-            .values(deleted_at=now)
+        contacts_to_revert = list(
+            (
+                await db.scalars(
+                    select(Contact).where(
+                        Contact.tenant_id == tenant_id,
+                        Contact.id.in_(contact_uuids),
+                        Contact.deleted_at.is_(None),
+                    )
+                )
+            ).all()
         )
-        reverted_contacts = len(contact_uuids)
+        for contact in contacts_to_revert:
+            contact.deleted_at = now
+            if "#deleted-" not in contact.email:
+                contact.email = f"{contact.email}#deleted-{contact.id.hex[:8]}"
+        reverted_contacts = len(contacts_to_revert)
 
     if account_uuids:
         await db.execute(
