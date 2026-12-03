@@ -77,7 +77,7 @@ export function ContactForm({
         if (value.trim().length > 100) return "Máximo 100 caracteres.";
         return null;
       case "email": {
-        if (!value.trim()) return "El correo electrónico es obligatorio.";
+        if (!value.trim()) return null;
         const emailRegex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
         if (!emailRegex.test(value.trim())) {
           return "Ingrese un correo electrónico válido (ej. usuario@empresa.com).";
@@ -248,9 +248,7 @@ export function ContactForm({
               htmlFor="email"
               className="text-xs font-medium text-foreground flex items-center justify-between"
             >
-              <span>
-                Correo Electrónico Corporativo <span className="text-destructive">*</span>
-              </span>
+              <span>Correo Electrónico Corporativo (opcional)</span>
             </label>
             {formData.email.includes("@") && (
               <button
@@ -269,7 +267,6 @@ export function ContactForm({
               id="email"
               name="email"
               type="email"
-              required
               aria-invalid={!!errors.email}
               aria-describedby={errors.email ? "email-error" : undefined}
               className={`w-full h-10 pl-9 pr-3 bg-background border rounded-md text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary ${

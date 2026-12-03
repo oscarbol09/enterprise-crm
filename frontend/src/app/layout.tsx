@@ -3,6 +3,7 @@ import localFont from "next/font/local";
 import React from "react";
 import "./globals.css";
 import { AuthProvider } from "../lib/auth-context";
+import { I18nProvider } from "../lib/i18n/provider";
 import { QueryProvider } from "../lib/query/query-provider";
 import { AppShell } from "../components/features/navigation/app-shell";
 
@@ -41,7 +42,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="h-full bg-background text-foreground font-sans antialiased">
         <QueryProvider>
           <AuthProvider>
-            <AppShell>{children}</AppShell>
+            <I18nProvider>
+              <AppShell>{children}</AppShell>
+            </I18nProvider>
           </AuthProvider>
         </QueryProvider>
       </body>

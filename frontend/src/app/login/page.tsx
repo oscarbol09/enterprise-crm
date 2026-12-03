@@ -1,15 +1,20 @@
 "use client";
 
-import React, { useState } from "react";
-import { useRouter } from "next/navigation";
+import React, { Suspense, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AlertCircle, Building2, Lock, Mail, User } from "lucide-react";
-import { ApiError } from "../../lib/api-client";
 import { useAuth } from "../../lib/auth-context";
+import { useAppLocale, useSafeTranslations } from "../../lib/i18n/provider";
+import { sanitizeNextPath } from "../../lib/server/route-guard";
 import { Button } from "../../components/ui/button";
 
-export default function LoginPage() {
+function LoginFormContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { login, register } = useAuth();
+  const { locale, setLocale, translateError } = useAppLocale();
+  const t = useSafeTranslations("auth");
 
   const [mode, setMode] = useState<"login" | "register">("login");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -55,13 +60,9 @@ export default function LoginPage() {
           password,
         });
       }
-      router.push("/deals");
+      router.push(sanitizeNextPath(searchParams.get("next")));
     } catch (err: unknown) {
-      const msg =
-        err instanceof ApiError
-          ? err.message
-          : "No se pudo completar la autenticación. Verifica que el backend esté activo.";
-      setError(msg);
+      setError(translateError(err));
     } finally {
       setIsSubmitting(false);
     }
@@ -224,8 +225,21 @@ export default function LoginPage() {
             </div>
           </div>
 
+          <div className="flex items-center justify-between">
+            <Link href="/forgot-password" className="text-xs text-primary hover:underline">
+              {t("forgotPasswordLink")}
+            </Link>
+            <button
+              type="button"
+              onClick={() => void setLocale(locale === "es" ? "en" : "es")}
+              className="text-xs font-mono text-muted-foreground hover:text-foreground"
+            >
+              {locale === "es" ? "EN" : "ES"}
+            </button>
+          </div>
+
           <Button type="submit" variant="primary" size="md" isLoading={isSubmitting} className="mt-1">
-            {mode === "login" ? "Entrar al Workspace" : "Crear Workspace y Entrar"}
+            {mode === "login" ? t("loginButton") : t("registerButton")}
           </Button>
         </form>
 
@@ -236,5 +250,13 @@ export default function LoginPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-background" />}>
+      <LoginFormContent />
+    </Suspense>
   );
 }
