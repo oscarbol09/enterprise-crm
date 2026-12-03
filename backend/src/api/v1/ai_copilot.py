@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
@@ -238,6 +238,39 @@ async def list_ai_proposals(
     stmt = select(AIProposal).where(AIProposal.tenant_id == current_user.tenant_id)
     if status_filter:
         stmt = stmt.where(AIProposal.status == status_filter)
+    owner_ids = await get_visible_owner_ids(db, current_user)
+    if owner_ids is not None:
+        stmt = stmt.where(
+            or_(
+                and_(
+                    AIProposal.target_entity_type == "deal",
+                    AIProposal.target_entity_id.in_(
+                        select(Deal.id).where(
+                            Deal.tenant_id == current_user.tenant_id,
+                            Deal.owner_id.in_(owner_ids),
+                        )
+                    ),
+                ),
+                and_(
+                    AIProposal.target_entity_type == "contact",
+                    AIProposal.target_entity_id.in_(
+                        select(Contact.id).where(
+                            Contact.tenant_id == current_user.tenant_id,
+                            Contact.owner_id.in_(owner_ids),
+                        )
+                    ),
+                ),
+                and_(
+                    AIProposal.target_entity_type == "account",
+                    AIProposal.target_entity_id.in_(
+                        select(Account.id).where(
+                            Account.tenant_id == current_user.tenant_id,
+                            Account.owner_id.in_(owner_ids),
+                        )
+                    ),
+                ),
+            )
+        )
     stmt = stmt.order_by(AIProposal.created_at.desc()).limit(limit)
     return list((await db.scalars(stmt)).all())
 

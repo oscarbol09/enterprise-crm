@@ -16,7 +16,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from src.models.entities import User
+from src.models.entities import AIProposal, User
 
 from tests.conftest import create_role_user_and_login, register_and_login
 
@@ -262,3 +262,105 @@ async def test_ai_copilot_respects_owner_visibility(client: AsyncClient, world: 
         },
     )
     assert summarize.status_code == 403
+
+
+async def test_affiliations_respect_owner_visibility(client: AsyncClient, world: dict) -> None:
+    ha = _h(world["rep_a"])
+    hb = _h(world["rep_b"])
+
+    # Rep A attaches their own contact to their own account
+    own_aff = await client.post(
+        f"/api/v1/accounts/{world['account']['id']}/affiliations",
+        headers=ha,
+        json={"contact_id": world["contact"]["id"], "role_title": "VP Sales", "is_primary": True},
+    )
+    assert own_aff.status_code == 201, own_aff.text
+
+    # Rep B cannot read Rep A's contact or account affiliations
+    assert (await client.get(f"/api/v1/contacts/{world['contact']['id']}/affiliations", headers=hb)).status_code in (
+        403,
+        404,
+    )
+    assert (await client.get(f"/api/v1/accounts/{world['account']['id']}/affiliations", headers=hb)).status_code in (
+        403,
+        404,
+    )
+
+    # Rep B cannot attach a contact to Rep A's account
+    rep_b_contact = (
+        await client.post(
+            "/api/v1/contacts",
+            headers=hb,
+            json={"first_name": "B", "last_name": "Lead", "email": "b-aff@client.io"},
+        )
+    ).json()
+    attach_to_foreign_acc = await client.post(
+        f"/api/v1/accounts/{world['account']['id']}/affiliations",
+        headers=hb,
+        json={"contact_id": rep_b_contact["id"], "role_title": "Spy"},
+    )
+    assert attach_to_foreign_acc.status_code in (403, 404)
+
+    # Rep B cannot attach Rep A's secret contact to Rep B's own account
+    rep_b_acc = (await client.post("/api/v1/accounts", headers=hb, json={"name": "Rep B Corp"})).json()
+    attach_foreign_contact = await client.post(
+        f"/api/v1/accounts/{rep_b_acc['id']}/affiliations",
+        headers=hb,
+        json={"contact_id": world["contact"]["id"], "role_title": "Spy"},
+    )
+    assert attach_foreign_contact.status_code in (403, 404)
+
+
+async def test_ai_proposals_list_respects_owner_visibility(
+    client: AsyncClient, world: dict, test_session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    hb = _h(world["rep_b"])
+    stages = (await client.get("/api/v1/deals/stages", headers=hb)).json()
+    rep_b_deal = (
+        await client.post(
+            "/api/v1/deals",
+            headers=hb,
+            json={"title": "Rep B Deal", "stage_id": stages[0]["id"], "amount": "12000.00"},
+        )
+    ).json()
+
+    tenant_id = uuid.UUID(world["admin"]["user"]["tenant_id"])
+    prop_a_id = uuid.uuid4()
+    prop_b_id = uuid.uuid4()
+    async with test_session_factory() as session:
+        session.add_all(
+            [
+                AIProposal(
+                    id=prop_a_id,
+                    tenant_id=tenant_id,
+                    agent_name="deal_copilot",
+                    action_type="schedule_followup",
+                    target_entity_type="deal",
+                    target_entity_id=uuid.UUID(world["deal"]["id"]),
+                    proposed_payload={"summary": "Secret follow-up"},
+                    reasoning_summary="Secret deal reasoning",
+                    status="pending_review",
+                ),
+                AIProposal(
+                    id=prop_b_id,
+                    tenant_id=tenant_id,
+                    agent_name="deal_copilot",
+                    action_type="schedule_followup",
+                    target_entity_type="deal",
+                    target_entity_id=uuid.UUID(rep_b_deal["id"]),
+                    proposed_payload={"summary": "Own follow-up"},
+                    reasoning_summary="Own deal reasoning",
+                    status="pending_review",
+                ),
+            ]
+        )
+        await session.commit()
+
+    rep_b_list = await client.get("/api/v1/ai/proposals", headers=hb)
+    assert rep_b_list.status_code == 200
+    rep_b_ids = {p["id"] for p in rep_b_list.json()}
+    assert str(prop_b_id) in rep_b_ids
+    assert str(prop_a_id) not in rep_b_ids
+
+    admin_list = await client.get("/api/v1/ai/proposals", headers=_h(world["admin"]))
+    assert {str(prop_a_id), str(prop_b_id)} <= {p["id"] for p in admin_list.json()}
