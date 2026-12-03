@@ -59,6 +59,22 @@ async def test_lead_status_lifecycle_filter_and_validation(client: AsyncClient) 
     assert bad_stage.status_code == 422
     assert bad_stage.json()["error_code"] == "VALIDATION_ERROR"
 
+    null_first_name = await client.patch(
+        f"/api/v1/contacts/{c1.json()['id']}",
+        headers=headers,
+        json={"first_name": None},
+    )
+    assert null_first_name.status_code == 422
+    assert null_first_name.json()["error_code"] == "VALIDATION_ERROR"
+
+    missing_acc = await client.patch(
+        f"/api/v1/contacts/{c1.json()['id']}",
+        headers=headers,
+        json={"account_id": "00000000-0000-0000-0000-000000000099"},
+    )
+    assert missing_acc.status_code == 404
+    assert missing_acc.json()["error_code"] == "RESOURCE_NOT_FOUND"
+
     # 3. Valid status updates & filtering via ?lead_status=...
     for next_status in ("connected", "unqualified"):
         patch_resp = await client.patch(

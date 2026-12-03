@@ -50,10 +50,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (isLoading) return;
     if (!user && !isAuthPage) {
       router.replace("/login");
-    } else if (user && isAuthPage) {
+    } else if (user && pathname === "/login") {
       router.replace("/deals");
     }
-  }, [isLoading, user, isAuthPage, router]);
+  }, [isLoading, user, isAuthPage, pathname, router]);
 
   if (isAuthPage) {
     return <div className="min-h-screen w-full bg-background">{children}</div>;

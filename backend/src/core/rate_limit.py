@@ -2,6 +2,7 @@
 Distributed Sliding-Window Rate Limiting via Redis (with graceful in-memory fallback).
 """
 
+import ipaddress
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
@@ -76,7 +77,25 @@ def _client_identity(request: Request, per: Literal["ip", "user"]) -> str:
                 return f"user:{decode_access_token(token)['sub']}"
             except (ValueError, KeyError):
                 pass  # invalid tokens are rejected later by the auth dependency; limit them by IP
-    return f"ip:{request.client.host if request.client else 'unknown'}"
+    peer_host = request.client.host if request.client else "unknown"
+    try:
+        peer_ip = ipaddress.ip_address(peer_host)
+        is_trusted_proxy = peer_ip.is_private or peer_ip.is_loopback
+    except ValueError:
+        is_trusted_proxy = False
+
+    if is_trusted_proxy:
+        forwarded_for = request.headers.get("x-forwarded-for", "")
+        candidate = forwarded_for.split(",")[0].strip() if forwarded_for else ""
+        if not candidate:
+            candidate = request.headers.get("x-real-ip", "").strip()
+        if candidate:
+            try:
+                ipaddress.ip_address(candidate)
+                return f"ip:{candidate}"
+            except ValueError:
+                pass
+    return f"ip:{peer_host}"
 
 
 async def enforce_rate_limit(scope: str, identity: str, limit: int, window_seconds: int = 60) -> None:

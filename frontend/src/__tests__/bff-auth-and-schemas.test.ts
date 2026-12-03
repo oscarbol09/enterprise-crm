@@ -59,6 +59,8 @@ describe("Slice 1.5 — Zod schemas, BFF, Route Guard, and TanStack Query", () =
     expect(resolveRouteGuardRedirect("/login", true, "?next=%2Fleads")).toBe("/leads");
     expect(resolveRouteGuardRedirect("/login", true, "?next=https://evil.example")).toBe("/deals");
     expect(resolveRouteGuardRedirect("/login", true, "?next=//evil.example")).toBe("/deals");
+    expect(resolveRouteGuardRedirect("/login", true, "?next=/%09/evil.example")).toBe("/deals");
+    expect(resolveRouteGuardRedirect("/login", true, "?next=/\\evil.example")).toBe("/deals");
     expect(resolveRouteGuardRedirect("/leads", true, "")).toBeNull();
   });
 

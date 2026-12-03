@@ -5,6 +5,8 @@ export const PUBLIC_ROUTES = new Set([
   "/reset-password",
 ]);
 
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
 export function isPublicPath(pathname: string): boolean {
   if (PUBLIC_ROUTES.has(pathname)) {
     return true;
@@ -21,10 +23,27 @@ export function sanitizeNextPath(nextParam: string | null | undefined): string {
     return "/deals";
   }
   const trimmed = nextParam.trim();
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+  if (
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.includes("\\") ||
+    CONTROL_CHAR_RE.test(trimmed)
+  ) {
     return "/deals";
   }
-  return trimmed;
+  try {
+    const parsed = new URL(trimmed, "https://guard.local");
+    if (
+      parsed.origin !== "https://guard.local" ||
+      !parsed.pathname.startsWith("/") ||
+      parsed.pathname.startsWith("//")
+    ) {
+      return "/deals";
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return "/deals";
+  }
 }
 
 export function resolveRouteGuardRedirect(

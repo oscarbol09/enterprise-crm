@@ -8,6 +8,7 @@ const FORWARDED_RESPONSE_HEADERS = [
   "content-disposition",
   "x-next-cursor",
   "x-stage-gate-fields",
+  "x-correlation-id",
   "retry-after",
 ] as const;
 
@@ -26,6 +27,9 @@ export function getInternalApiBaseUrl(): string {
 function isSecureCookie(request: NextRequest): boolean {
   if (process.env.AUTH_COOKIE_SECURE === "true") {
     return true;
+  }
+  if (process.env.AUTH_COOKIE_SECURE === "false") {
+    return false;
   }
   const proto = request.headers.get("x-forwarded-proto");
   if (proto === "https") {
@@ -79,16 +83,46 @@ function copySafeHeaders(upstream: Response, targetHeaders: Headers): void {
   }
 }
 
-async function readJsonBodySafe(request: NextRequest): Promise<Record<string, unknown>> {
+function forwardClientContextHeaders(request: NextRequest, headers: Headers): void {
+  const authHeader = request.headers.get("authorization");
+  if (authHeader) {
+    headers.set("Authorization", authHeader);
+  }
+  const acceptLanguage = request.headers.get("accept-language");
+  if (acceptLanguage) {
+    headers.set("Accept-Language", acceptLanguage);
+  }
+  const forwardedFor = request.headers.get("x-forwarded-for");
+  const realIp = request.headers.get("x-real-ip");
+  if (forwardedFor) {
+    headers.set("X-Forwarded-For", forwardedFor);
+  } else if (realIp) {
+    headers.set("X-Forwarded-For", realIp);
+  }
+  if (realIp) {
+    headers.set("X-Real-IP", realIp);
+  }
+  const correlationId = request.headers.get("x-correlation-id");
+  if (correlationId) {
+    headers.set("X-Correlation-ID", correlationId);
+  }
+}
+
+async function readJsonObjectBody(
+  request: NextRequest
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false }> {
   try {
     const text = await request.text();
     if (!text.trim()) {
-      return {};
+      return { ok: true, data: {} };
     }
     const parsed = JSON.parse(text) as unknown;
-    return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return { ok: false };
+    }
+    return { ok: true, data: parsed as Record<string, unknown> };
   } catch {
-    return {};
+    return { ok: false };
   }
 }
 
@@ -110,19 +144,19 @@ export async function proxyAuthEndpoint(
   const targetUrl = `${getInternalApiBaseUrl()}/auth/${joined}${request.nextUrl.search}`;
 
   const headers = new Headers();
-  const authHeader = request.headers.get("authorization");
-  if (authHeader) {
-    headers.set("Authorization", authHeader);
-  }
-  const acceptLanguage = request.headers.get("accept-language");
-  if (acceptLanguage) {
-    headers.set("Accept-Language", acceptLanguage);
-  }
+  forwardClientContextHeaders(request, headers);
 
   let bodyText: string | undefined;
   if (method !== "GET" && method !== "HEAD") {
     headers.set("Content-Type", "application/json");
-    const jsonBody = await readJsonBodySafe(request);
+    const bodyResult = await readJsonObjectBody(request);
+    if (!bodyResult.ok) {
+      return NextResponse.json(
+        { error_code: "BAD_REQUEST", detail: "Request body must be a valid JSON object" },
+        { status: 400 }
+      );
+    }
+    const jsonBody = bodyResult.data;
     if (action === "refresh" || action === "logout") {
       const cookieToken = request.cookies.get(REFRESH_COOKIE_NAME)?.value;
       const bodyToken = typeof jsonBody.refresh_token === "string" ? jsonBody.refresh_token : undefined;
@@ -202,7 +236,11 @@ export async function proxyAuthEndpoint(
     headers: respHeaders,
   });
 
-  if (action === "logout" || (action === "refresh" && upstream.status === 401) || (action === "reset-password" && upstream.ok)) {
+  if (
+    action === "logout" ||
+    (action === "refresh" && upstream.status === 401) ||
+    (action === "reset-password" && upstream.ok)
+  ) {
     clearRefreshCookie(resp, secure);
   }
 
@@ -229,17 +267,10 @@ export async function proxyBffEndpoint(
   const targetUrl = `${getInternalApiBaseUrl()}/${joined}${request.nextUrl.search}`;
 
   const headers = new Headers();
-  const authHeader = request.headers.get("authorization");
-  if (authHeader) {
-    headers.set("Authorization", authHeader);
-  }
+  forwardClientContextHeaders(request, headers);
   const contentType = request.headers.get("content-type");
   if (contentType) {
     headers.set("Content-Type", contentType);
-  }
-  const acceptLanguage = request.headers.get("accept-language");
-  if (acceptLanguage) {
-    headers.set("Accept-Language", acceptLanguage);
   }
 
   const body =

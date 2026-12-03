@@ -3,6 +3,7 @@
 import React, { useCallback, useState, useEffect } from "react";
 import { AlertCircle, Briefcase, Building2, Mail, Phone, Save, Wand2 } from "lucide-react";
 import { Account } from "../../../types/crm";
+import { useAppLocale } from "../../../lib/i18n/provider";
 import { Button } from "../../ui/button";
 
 export interface ContactFormData {
@@ -58,6 +59,7 @@ export function ContactForm({
   onCancel,
   isLoading = false,
 }: ContactFormProps) {
+  const { translateError } = useAppLocale();
   const [formData, setFormData] = useState<ContactFormData>(() =>
     buildInitialContactState(initialValues)
   );
@@ -204,8 +206,7 @@ export function ContactForm({
         // Ignore storage errors
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Error al guardar el contacto en el servidor.";
-      setServerError(msg);
+      setServerError(translateError(err, "Error al guardar el contacto en el servidor."));
     }
   };
 

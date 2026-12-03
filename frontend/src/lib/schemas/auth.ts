@@ -26,7 +26,7 @@ export const AuthTokenResponseSchema = z.object({
 
 export const LoginSchema = z.object({
   email: z.string().trim().email(),
-  password: z.string().min(8),
+  password: z.string().min(1),
   tenant_slug: z.string().trim().optional(),
 });
 
@@ -83,7 +83,7 @@ export const UserInvitationSchema = z.object({
   full_name: z.string(),
   role: z.string(),
   team_id: z.string().nullable().optional(),
-  invited_by: z.string(),
+  invited_by: z.string().optional(),
   expires_at: z.string(),
   accepted_at: z.string().nullable().optional(),
   revoked_at: z.string().nullable().optional(),

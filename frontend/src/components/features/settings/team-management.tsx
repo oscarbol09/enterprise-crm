@@ -93,6 +93,24 @@ export function TeamManagement() {
     }
   };
 
+  const handleDeleteTeam = async (teamId: string) => {
+    setError(null);
+    try {
+      await teamMutations.remove.mutateAsync(teamId);
+    } catch (err) {
+      setError(translateError(err));
+    }
+  };
+
+  const handleRevokeInvitation = async (invitationId: string) => {
+    setError(null);
+    try {
+      await revokeMutation.mutateAsync(invitationId);
+    } catch (err) {
+      setError(translateError(err));
+    }
+  };
+
   const handleToggleUserActive = async (userId: string, nextActive: boolean) => {
     setError(null);
     try {
@@ -269,7 +287,7 @@ export function TeamManagement() {
                 <button
                   type="button"
                   aria-label={`${tCommon("delete")} ${team.name}`}
-                  onClick={() => void teamMutations.remove.mutateAsync(team.id)}
+                  onClick={() => void handleDeleteTeam(team.id)}
                   className="text-muted-foreground hover:text-destructive p-1"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -386,7 +404,7 @@ export function TeamManagement() {
                         type="button"
                         size="sm"
                         variant="ghost"
-                        onClick={() => void revokeMutation.mutateAsync(inv.id)}
+                        onClick={() => void handleRevokeInvitation(inv.id)}
                       >
                         {t("revoke")}
                       </Button>

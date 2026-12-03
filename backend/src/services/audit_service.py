@@ -149,7 +149,12 @@ async def fetch_interaction_timeline_page(
     return page, next_cursor
 
 
-def apply_sql_keyset_cursor(stmt: Any, model: Any, cursor: str | None) -> Any:
+def apply_sql_keyset_cursor(
+    stmt: Any,
+    model: Any,
+    cursor: str | None,
+    session: AsyncSession | None = None,
+) -> Any:
     """
     Applies a composite keyset predicate `(created_at DESC, id DESC)` directly in SQL
     to avoid O(N) OFFSET scans on large CRM master tables.
@@ -160,10 +165,11 @@ def apply_sql_keyset_cursor(stmt: Any, model: Any, cursor: str | None) -> Any:
     if not decoded:
         return stmt
     cursor_ts, cursor_id = decoded
+    bound_ts = _normalize_cursor_timestamp(session, cursor_ts) if session is not None else cursor_ts
     return stmt.where(
         or_(
-            model.created_at < cursor_ts,
-            and_(model.created_at == cursor_ts, model.id < cursor_id),
+            model.created_at < bound_ts,
+            and_(model.created_at == bound_ts, model.id < cursor_id),
         )
     )
 

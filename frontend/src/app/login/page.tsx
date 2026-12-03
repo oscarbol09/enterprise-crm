@@ -77,9 +77,7 @@ function LoginFormContent() {
           </div>
           <div>
             <h1 className="text-base font-bold tracking-tight text-foreground">Enterprise CRM</h1>
-            <p className="text-xs text-muted-foreground">
-              Pipeline comercial, cuentas y seguimiento B2B
-            </p>
+            <p className="text-xs text-muted-foreground">{t("subtitle")}</p>
           </div>
         </div>
 
@@ -98,7 +96,7 @@ function LoginFormContent() {
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            Iniciar Sesión
+            {t("loginTab")}
           </button>
           <button
             type="button"
@@ -114,7 +112,7 @@ function LoginFormContent() {
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            Crear Workspace
+            {t("registerTab")}
           </button>
         </div>
 
@@ -133,7 +131,7 @@ function LoginFormContent() {
             <>
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="tenant-name" className="text-xs font-medium text-foreground">
-                  Nombre de la Organización
+                  {t("tenantName")}
                 </label>
                 <div className="relative">
                   <Building2 className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
@@ -151,7 +149,7 @@ function LoginFormContent() {
 
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="admin-name" className="text-xs font-medium text-foreground">
-                  Nombre Completo del Administrador
+                  {t("adminName")}
                 </label>
                 <div className="relative">
                   <User className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
@@ -171,9 +169,9 @@ function LoginFormContent() {
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="tenant-slug" className="text-xs font-medium text-foreground">
-              Slug del Workspace{" "}
+              {t("tenantSlug")}{" "}
               {mode === "login" && (
-                <span className="text-muted-foreground font-normal">(opcional si correo es único)</span>
+                <span className="text-muted-foreground font-normal">{t("slugOptional")}</span>
               )}
             </label>
             <input
@@ -190,7 +188,7 @@ function LoginFormContent() {
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="login-email" className="text-xs font-medium text-foreground">
-              Correo Electrónico
+              {t("email")}
             </label>
             <div className="relative">
               <Mail className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
@@ -208,7 +206,7 @@ function LoginFormContent() {
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="login-password" className="text-xs font-medium text-foreground">
-              Contraseña
+              {t("password")}
             </label>
             <div className="relative">
               <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />

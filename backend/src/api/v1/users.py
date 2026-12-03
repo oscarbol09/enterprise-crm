@@ -190,6 +190,13 @@ async def update_workspace_user(
         )
 
     updates = payload.model_dump(exclude_unset=True)
+    for non_null_field in ("role", "is_active"):
+        if non_null_field in updates and updates[non_null_field] is None:
+            raise AppHTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Field '{non_null_field}' cannot be null.",
+                error_code="VALIDATION_ERROR",
+            )
     if current_user.role != "admin":
         if "role" in updates or "is_active" in updates or target_user.role == "admin":
             raise AppHTTPException(

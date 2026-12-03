@@ -104,7 +104,7 @@ async def list_contacts(
         stmt = stmt.where(Contact.lead_status == lead_status)
 
     stmt, cf_applied_in_sql = apply_custom_field_sql_filter(stmt, Contact, db, cf_key, cf_value)
-    stmt = apply_sql_keyset_cursor(stmt, Contact, cursor)
+    stmt = apply_sql_keyset_cursor(stmt, Contact, cursor, session=db)
     stmt = stmt.order_by(Contact.created_at.desc(), Contact.id.desc())
     if cf_applied_in_sql:
         stmt = stmt.limit(limit + 1)
@@ -302,11 +302,13 @@ async def update_contact(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     contact = await db.scalar(
-        select(Contact).where(
+        select(Contact)
+        .where(
             Contact.id == contact_id,
             Contact.tenant_id == current_user.tenant_id,
             Contact.deleted_at.is_(None),
         )
+        .with_for_update()
     )
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Contact {contact_id} not found.")
@@ -314,6 +316,29 @@ async def update_contact(
     await verify_record_access(db, current_user, contact.owner_id, require_write=True)
 
     updates = payload.model_dump(exclude_unset=True)
+    for non_null_field in ("first_name", "last_name", "lifecycle_stage", "lead_status", "lead_score"):
+        if non_null_field in updates and updates[non_null_field] is None:
+            raise AppHTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Field '{non_null_field}' cannot be null.",
+                error_code="VALIDATION_ERROR",
+            )
+
+    if "account_id" in updates and updates["account_id"] is not None:
+        acc_exists = await db.scalar(
+            select(Account.id).where(
+                Account.id == updates["account_id"],
+                Account.tenant_id == current_user.tenant_id,
+                Account.deleted_at.is_(None),
+            )
+        )
+        if not acc_exists:
+            raise AppHTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Account {updates['account_id']} not found in this tenant.",
+                error_code="RESOURCE_NOT_FOUND",
+            )
+
     changes_diff: dict[str, dict[str, str | None]] = {}
 
     if "metadata" in updates:
@@ -371,10 +396,17 @@ async def update_contact(
         async with db.begin_nested():
             await db.flush()
     except IntegrityError as exc:
+        err_text = str(exc.orig or exc).lower()
+        if "uq_tenant_contact_email_active" in err_text or "contacts.email" in err_text or "email" in err_text:
+            raise AppHTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"A contact with email '{target_email}' already exists in this tenant.",
+                error_code="CONTACT_EMAIL_CONFLICT",
+            ) from exc
         raise AppHTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"A contact with email '{target_email}' already exists in this tenant.",
-            error_code="CONTACT_EMAIL_CONFLICT",
+            detail="Integrity conflict while updating contact.",
+            error_code="CONFLICT",
         ) from exc
     await db.refresh(contact)
     return contact
@@ -391,11 +423,13 @@ async def delete_contact(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     contact = await db.scalar(
-        select(Contact).where(
+        select(Contact)
+        .where(
             Contact.id == contact_id,
             Contact.tenant_id == current_user.tenant_id,
             Contact.deleted_at.is_(None),
         )
+        .with_for_update()
     )
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Contact {contact_id} not found.")
@@ -480,11 +514,13 @@ async def list_contact_affiliations(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     contact = await db.scalar(
-        select(Contact).where(
+        select(Contact)
+        .where(
             Contact.id == contact_id,
             Contact.tenant_id == current_user.tenant_id,
             Contact.deleted_at.is_(None),
         )
+        .with_for_update()
     )
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Contact {contact_id} not found.")
@@ -515,11 +551,13 @@ async def get_contact_timeline(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     contact = await db.scalar(
-        select(Contact).where(
+        select(Contact)
+        .where(
             Contact.id == contact_id,
             Contact.tenant_id == current_user.tenant_id,
             Contact.deleted_at.is_(None),
         )
+        .with_for_update()
     )
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Contact {contact_id} not found.")
@@ -793,11 +831,13 @@ async def qualify_lead(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     contact = await db.scalar(
-        select(Contact).where(
+        select(Contact)
+        .where(
             Contact.id == contact_id,
             Contact.tenant_id == current_user.tenant_id,
             Contact.deleted_at.is_(None),
         )
+        .with_for_update()
     )
     if not contact:
         raise HTTPException(
@@ -845,8 +885,18 @@ async def qualify_lead(
 
     if resolved_account_id is not None:
         contact.account_id = resolved_account_id
+        await db.execute(
+            update(CompanyAffiliation)
+            .where(
+                CompanyAffiliation.tenant_id == current_user.tenant_id,
+                CompanyAffiliation.contact_id == contact.id,
+                CompanyAffiliation.account_id != resolved_account_id,
+                CompanyAffiliation.is_primary.is_(True),
+            )
+            .values(is_primary=False)
+        )
         existing_aff = await db.scalar(
-            select(CompanyAffiliation.id).where(
+            select(CompanyAffiliation).where(
                 CompanyAffiliation.tenant_id == current_user.tenant_id,
                 CompanyAffiliation.account_id == resolved_account_id,
                 CompanyAffiliation.contact_id == contact.id,
@@ -863,6 +913,8 @@ async def qualify_lead(
                     is_primary=True,
                 )
             )
+        else:
+            existing_aff.is_primary = True
 
     prev_status = contact.lead_status
     prev_stage = contact.lifecycle_stage

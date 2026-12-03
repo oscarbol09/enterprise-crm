@@ -302,14 +302,17 @@ export function LeadsWorkspace() {
         )}
       </div>
 
-      <LeadQualifyModal
-        lead={selectedLead}
-        onClose={() => setSelectedLead(null)}
-        onSuccess={(dealTitle) => {
-          setSelectedLead(null);
-          setFeedback(`${t("qualifySuccess")} (${dealTitle})`);
-        }}
-      />
+      {selectedLead && (
+        <LeadQualifyModal
+          key={selectedLead.id}
+          lead={selectedLead}
+          onClose={() => setSelectedLead(null)}
+          onSuccess={(dealTitle) => {
+            setSelectedLead(null);
+            setFeedback(`${t("qualifySuccess")} (${dealTitle})`);
+          }}
+        />
+      )}
     </div>
   );
 }

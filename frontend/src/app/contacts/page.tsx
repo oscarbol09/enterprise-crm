@@ -80,20 +80,20 @@ function ContactsPageContent() {
   const openContactDrawer = async (contact: Contact) => {
     setSelectedContact(contact);
     setMergeSourceId("");
+    setActionError(null);
     try {
       const [tl, affs] = await Promise.all([
-        fetchContactTimeline(contact.id, undefined, accessToken ?? undefined).catch(() => ({
-          items: [],
-          next_cursor: null,
-        })),
-        fetchContactAffiliations(contact.id, accessToken ?? undefined).catch(() => []),
+        fetchContactTimeline(contact.id, undefined, accessToken ?? undefined),
+        fetchContactAffiliations(contact.id, accessToken ?? undefined),
       ]);
       setContactTimeline(tl.items);
       setTimelineCursor(tl.next_cursor ?? null);
       setContactAffiliations(affs);
-    } catch {
+    } catch (err) {
       setContactTimeline([]);
+      setTimelineCursor(null);
       setContactAffiliations([]);
+      setActionError(translateError(err));
     }
   };
 
@@ -103,8 +103,8 @@ function ContactsPageContent() {
       const next = await fetchContactTimeline(selectedContact.id, timelineCursor, accessToken ?? undefined);
       setContactTimeline((prev) => [...prev, ...next.items]);
       setTimelineCursor(next.next_cursor ?? null);
-    } catch {
-      setTimelineCursor(null);
+    } catch (err) {
+      setActionError(translateError(err));
     }
   };
 

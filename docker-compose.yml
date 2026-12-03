@@ -114,6 +114,7 @@ services:
     container_name: crm-frontend
     environment:
       INTERNAL_API_URL: ${INTERNAL_API_URL:-http://backend:8000/api/v1}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
     ports:
       - "3000:3000"
     depends_on:
