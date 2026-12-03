@@ -51,6 +51,16 @@ export const API_BASE_URL =
 let inMemoryAccessToken: string | null = null;
 let refreshInFlight: Promise<AuthTokenResponse | null> | null = null;
 
+type SessionRefreshListener = (auth: AuthTokenResponse | null) => void;
+const sessionRefreshListeners = new Set<SessionRefreshListener>();
+
+export function subscribeSessionRefresh(listener: SessionRefreshListener): () => void {
+  sessionRefreshListeners.add(listener);
+  return () => {
+    sessionRefreshListeners.delete(listener);
+  };
+}
+
 export function setAccessToken(token: string | null): void {
   inMemoryAccessToken = token;
 }
@@ -140,12 +150,12 @@ function normalizeStageHistory(raw: DealStageHistoryItem): DealStageHistoryItem 
   };
 }
 
-async function requestJson<T>(
+async function fetchWithAuthRetry(
   path: string,
   options: RequestInit = {},
   explicitToken?: string,
   allowRefresh = true
-): Promise<T> {
+): Promise<Response> {
   const url = `${API_BASE_URL}${path}`;
   const response = await fetch(url, {
     ...options,
@@ -156,12 +166,23 @@ async function requestJson<T>(
     },
   });
 
-  if (response.status === 401 && allowRefresh && !explicitToken && !path.startsWith("/auth/")) {
+  if (response.status === 401 && allowRefresh && !path.startsWith("/auth/")) {
     const refreshed = await refreshSessionSafe();
     if (refreshed?.access_token) {
-      return requestJson<T>(path, options, refreshed.access_token, false);
+      return fetchWithAuthRetry(path, options, refreshed.access_token, false);
     }
   }
+
+  return response;
+}
+
+async function requestJson<T>(
+  path: string,
+  options: RequestInit = {},
+  explicitToken?: string,
+  allowRefresh = true
+): Promise<T> {
+  const response = await fetchWithAuthRetry(path, options, explicitToken, allowRefresh);
 
   if (!response.ok) {
     const errorJson = (await response.json().catch(() => ({}))) as { detail?: string };
@@ -204,13 +225,16 @@ export async function refreshSessionSafe(): Promise<AuthTokenResponse | null> {
         });
         if (!resp.ok) {
           setAccessToken(null);
+          sessionRefreshListeners.forEach((listener) => listener(null));
           return null;
         }
         const data = (await resp.json()) as AuthTokenResponse;
         setAccessToken(data.access_token);
+        sessionRefreshListeners.forEach((listener) => listener(data));
         return data;
       } catch {
         setAccessToken(null);
+        sessionRefreshListeners.forEach((listener) => listener(null));
         return null;
       } finally {
         refreshInFlight = null;
@@ -905,12 +929,11 @@ export async function exportEntityCsv(
   entity: "contacts" | "deals" | "accounts",
   token?: string
 ): Promise<string> {
-  const url = `${API_BASE_URL}/data/export/${entity}`;
-  const response = await fetch(url, {
-    method: "GET",
-    credentials: "include",
-    headers: buildHeaders(token),
-  });
+  const response = await fetchWithAuthRetry(
+    `/data/export/${entity}`,
+    { method: "GET" },
+    token
+  );
   if (!response.ok) {
     throw new ApiError(
       response.status,
