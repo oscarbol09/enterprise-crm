@@ -43,6 +43,8 @@ def utcnow() -> datetime:
 # Mirrors the ck_users_role / ck_users_locale constraints from migrations 0005 & 0007.
 USER_ROLES = ("admin", "sales_manager", "sales_rep", "readonly")
 USER_LOCALES = ("es", "en")
+LEAD_STATUSES = ("new", "attempting", "connected", "qualified", "unqualified")
+LIFECYCLE_STAGES = ("lead", "marketing_qualified", "sales_qualified", "customer", "churned")
 
 
 class Tenant(Base):
@@ -207,6 +209,7 @@ class Contact(Base):
     job_title: Mapped[str | None] = mapped_column(String(150), nullable=True)
     lead_score: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("0.00"), nullable=False)
     lifecycle_stage: Mapped[str] = mapped_column(String(50), default="lead", nullable=False)
+    lead_status: Mapped[str] = mapped_column(String(30), default="new", nullable=False)
     source_channel: Mapped[str | None] = mapped_column(String(100), nullable=True)
     metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSONVariant, default=dict, nullable=False)
     merged_into_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
@@ -215,6 +218,21 @@ class Contact(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     __table_args__ = (
+        CheckConstraint(
+            f"lead_status IN ({', '.join(repr(s) for s in LEAD_STATUSES)})",
+            name="ck_contacts_lead_status",
+        ),
+        CheckConstraint(
+            f"lifecycle_stage IN ({', '.join(repr(s) for s in LIFECYCLE_STAGES)})",
+            name="ck_contacts_lifecycle_stage",
+        ),
+        Index(
+            "idx_contacts_tenant_lead_status",
+            "tenant_id",
+            "lead_status",
+            postgresql_where=text("deleted_at IS NULL"),
+            sqlite_where=text("deleted_at IS NULL"),
+        ),
         Index(
             "uq_tenant_contact_email_active",
             "tenant_id",

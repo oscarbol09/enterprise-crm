@@ -291,6 +291,7 @@ class ContactCreate(BaseModel):
         default="lead",
         pattern="^(lead|marketing_qualified|sales_qualified|customer|churned)$",
     )
+    lead_status: Literal["new", "attempting", "connected", "qualified", "unqualified"] = "new"
     source_channel: str | None = Field(default=None, max_length=100)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -313,6 +314,7 @@ class ContactUpdate(BaseModel):
         None,
         pattern="^(lead|marketing_qualified|sales_qualified|customer|churned)$",
     )
+    lead_status: Literal["new", "attempting", "connected", "qualified", "unqualified"] | None = None
     source_channel: str | None = Field(default=None, max_length=100)
     lead_score: Decimal | None = Field(None, ge=Decimal("0.00"), le=Decimal("100.00"))
     metadata: dict[str, Any] | None = None
@@ -338,11 +340,38 @@ class ContactResponse(BaseModel):
     job_title: str | None
     lead_score: Decimal
     lifecycle_stage: str
+    lead_status: str = "new"
     source_channel: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict, validation_alias="metadata_")
     merged_into_id: uuid.UUID | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class LeadQualifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    deal_title: str = Field(..., min_length=1, max_length=255)
+    amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    currency: str = Field(default="USD", min_length=3, max_length=3, pattern="^[A-Z]{3}$")
+    exchange_rate_to_usd: Decimal | None = Field(default=None, gt=Decimal("0.0"))
+    stage_id: uuid.UUID | None = None
+    expected_close_date: date | None = None
+    source_channel: str | None = Field(default=None, max_length=100)
+    deal_metadata: dict[str, Any] = Field(default_factory=dict)
+    account_id: uuid.UUID | None = None
+    account_name: str | None = Field(default=None, min_length=1, max_length=255)
+    account_industry: str | None = Field(default=None, max_length=100)
+
+    @field_validator("deal_title", "account_name", "account_industry", "source_channel")
+    @classmethod
+    def strip_optional_strings(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Value cannot be blank")
+        return cleaned
 
 
 # ============================================================================
@@ -437,6 +466,12 @@ class DealResponse(BaseModel):
     closed_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class LeadQualifyResponse(BaseModel):
+    contact: ContactResponse
+    deal: DealResponse
+    account: AccountResponse | None = None
 
 
 class DealPlaybookResponse(BaseModel):

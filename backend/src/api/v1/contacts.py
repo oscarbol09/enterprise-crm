@@ -21,9 +21,11 @@ from src.models.entities import (
     DealParticipant,
     Interaction,
     OutboxEvent,
+    PipelineStage,
     Task,
 )
 from src.schemas.crm import (
+    AccountResponse,
     AuthenticatedUser,
     CompanyAffiliationResponse,
     ContactCreate,
@@ -31,7 +33,10 @@ from src.schemas.crm import (
     ContactResponse,
     ContactUpdate,
     CursorPaginatedTimelineResponse,
+    DealResponse,
     InteractionResponse,
+    LeadQualifyRequest,
+    LeadQualifyResponse,
 )
 from src.services.audit_service import (
     apply_sql_keyset_cursor,
@@ -45,6 +50,10 @@ from src.services.custom_fields_service import (
     validate_entity_custom_fields,
 )
 from src.services.embedding_service import upsert_entity_embedding
+from src.services.pipeline_service import (
+    create_deal_with_initial_stage,
+    ensure_default_pipeline,
+)
 from src.services.rbac_service import get_visible_owner_ids, verify_record_access
 
 router = APIRouter(prefix="/contacts", tags=["Contacts"])
@@ -62,6 +71,7 @@ async def list_contacts(
     response: Response,
     q: str | None = Query(default=None, max_length=120),
     lifecycle_stage: str | None = Query(default=None),
+    lead_status: str | None = Query(default=None),
     cf_key: str | None = Query(default=None, max_length=100),
     cf_value: str | None = Query(default=None, max_length=255),
     cursor: str | None = Query(default=None),
@@ -90,6 +100,8 @@ async def list_contacts(
         )
     if lifecycle_stage:
         stmt = stmt.where(Contact.lifecycle_stage == lifecycle_stage)
+    if lead_status:
+        stmt = stmt.where(Contact.lead_status == lead_status)
 
     stmt, cf_applied_in_sql = apply_custom_field_sql_filter(stmt, Contact, db, cf_key, cf_value)
     stmt = apply_sql_keyset_cursor(stmt, Contact, cursor)
@@ -166,6 +178,7 @@ async def create_contact(
         phone=payload.phone,
         job_title=payload.job_title,
         lifecycle_stage=payload.lifecycle_stage,
+        lead_status=payload.lead_status,
         source_channel=payload.source_channel.lower() if payload.source_channel else None,
         metadata_=validated_metadata,
     )
@@ -690,3 +703,211 @@ async def merge_contacts(
     await db.flush()
     await db.refresh(target)
     return target
+
+
+async def _resolve_qualify_stage(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    stage_id: uuid.UUID | None,
+) -> PipelineStage:
+    if stage_id is not None:
+        stage = await db.scalar(
+            select(PipelineStage).where(
+                PipelineStage.id == stage_id,
+                PipelineStage.tenant_id == tenant_id,
+            )
+        )
+        if not stage:
+            raise AppHTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Stage {stage_id} does not exist in this tenant.",
+                error_code="INVALID_PIPELINE_STAGE",
+            )
+        return stage
+
+    stages = await ensure_default_pipeline(db, tenant_id)
+    open_stages = [s for s in stages if not s.is_closed_won and not s.is_closed_lost]
+    return open_stages[0] if open_stages else stages[0]
+
+
+async def _resolve_qualify_account(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    owner_id: uuid.UUID,
+    contact: Contact,
+    payload: LeadQualifyRequest,
+) -> Account | None:
+    target_account_id = payload.account_id or contact.account_id
+    if target_account_id is not None:
+        account = await db.scalar(
+            select(Account).where(
+                Account.id == target_account_id,
+                Account.tenant_id == tenant_id,
+                Account.deleted_at.is_(None),
+            )
+        )
+        if payload.account_id is not None and account is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Account {payload.account_id} not found in this tenant.",
+            )
+        if account is not None:
+            return account
+
+    if not payload.account_name:
+        return None
+
+    account = Account(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        owner_id=owner_id,
+        name=payload.account_name,
+        industry=payload.account_industry,
+        metadata_={},
+    )
+    db.add(account)
+    await db.flush()
+    await record_entity_audit(
+        db,
+        tenant_id=tenant_id,
+        entity_type="account",
+        entity_id=account.id,
+        action="CREATE",
+        actor_user_id=owner_id,
+        changes={"name": account.name, "industry": account.industry},
+    )
+    return account
+
+
+@router.post(
+    "/{contact_id}/qualify",
+    response_model=LeadQualifyResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Atomically qualify a lead into an opportunity Deal and optional Account",
+)
+async def qualify_lead(
+    contact_id: uuid.UUID,
+    payload: LeadQualifyRequest,
+    current_user: AuthenticatedUser = Depends(require_roles(_WRITE_ROLES)),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    contact = await db.scalar(
+        select(Contact).where(
+            Contact.id == contact_id,
+            Contact.tenant_id == current_user.tenant_id,
+            Contact.deleted_at.is_(None),
+        )
+    )
+    if not contact:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Contact {contact_id} not found.",
+        )
+
+    await verify_record_access(db, current_user, contact.owner_id, require_write=True)
+
+    if contact.lead_status == "qualified":
+        raise AppHTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Contact {contact_id} has already been qualified.",
+            error_code="LEAD_ALREADY_QUALIFIED",
+        )
+
+    stage = await _resolve_qualify_stage(db, current_user.tenant_id, payload.stage_id)
+    account = await _resolve_qualify_account(
+        db,
+        tenant_id=current_user.tenant_id,
+        owner_id=current_user.id,
+        contact=contact,
+        payload=payload,
+    )
+    resolved_account_id = account.id if account is not None else None
+    resolved_source_channel = (
+        payload.source_channel.lower() if payload.source_channel else contact.source_channel
+    )
+
+    deal = await create_deal_with_initial_stage(
+        db,
+        tenant_id=current_user.tenant_id,
+        owner_id=current_user.id,
+        stage=stage,
+        title=payload.deal_title,
+        amount=payload.amount,
+        currency=payload.currency,
+        exchange_rate_to_usd=payload.exchange_rate_to_usd,
+        account_id=resolved_account_id,
+        contact_id=contact.id,
+        expected_close_date=payload.expected_close_date,
+        source_channel=resolved_source_channel,
+        metadata=payload.deal_metadata,
+    )
+
+    if resolved_account_id is not None:
+        contact.account_id = resolved_account_id
+        existing_aff = await db.scalar(
+            select(CompanyAffiliation.id).where(
+                CompanyAffiliation.tenant_id == current_user.tenant_id,
+                CompanyAffiliation.account_id == resolved_account_id,
+                CompanyAffiliation.contact_id == contact.id,
+            )
+        )
+        if existing_aff is None:
+            db.add(
+                CompanyAffiliation(
+                    id=uuid.uuid4(),
+                    tenant_id=current_user.tenant_id,
+                    account_id=resolved_account_id,
+                    contact_id=contact.id,
+                    role_title=contact.job_title,
+                    is_primary=True,
+                )
+            )
+
+    prev_status = contact.lead_status
+    prev_stage = contact.lifecycle_stage
+    contact.lead_status = "qualified"
+    if contact.lifecycle_stage != "customer":
+        contact.lifecycle_stage = "sales_qualified"
+
+    await record_entity_audit(
+        db,
+        tenant_id=current_user.tenant_id,
+        entity_type="contact",
+        entity_id=contact.id,
+        action="QUALIFY",
+        actor_user_id=current_user.id,
+        changes={
+            "lead_status": {"old": prev_status, "new": contact.lead_status},
+            "lifecycle_stage": {"old": prev_stage, "new": contact.lifecycle_stage},
+            "deal_id": {"new": str(deal.id)},
+        },
+    )
+    db.add(
+        OutboxEvent(
+            id=uuid.uuid4(),
+            tenant_id=current_user.tenant_id,
+            aggregate_type="contact",
+            aggregate_id=contact.id,
+            event_type="LeadQualified",
+            payload={
+                "contact_id": str(contact.id),
+                "deal_id": str(deal.id),
+                "account_id": str(resolved_account_id) if resolved_account_id else None,
+                "qualified_by": str(current_user.id),
+            },
+            status="pending",
+        )
+    )
+
+    await db.flush()
+    await db.refresh(contact)
+    await db.refresh(deal)
+    if account is not None:
+        await db.refresh(account)
+
+    return LeadQualifyResponse(
+        contact=ContactResponse.model_validate(contact),
+        deal=DealResponse.model_validate(deal),
+        account=AccountResponse.model_validate(account) if account is not None else None,
+    )
