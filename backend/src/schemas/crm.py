@@ -180,7 +180,7 @@ class ContactCreate(BaseModel):
 
     first_name: str = Field(..., min_length=1, max_length=100)
     last_name: str = Field(..., min_length=1, max_length=100)
-    email: EmailStr = Field(..., max_length=255)
+    email: EmailStr | None = Field(default=None, max_length=255)
     phone: str | None = Field(None, max_length=50)
     job_title: str | None = Field(None, max_length=150)
     account_id: uuid.UUID | None = None
@@ -202,6 +202,7 @@ class ContactUpdate(BaseModel):
 
     first_name: str | None = Field(None, min_length=1, max_length=100)
     last_name: str | None = Field(None, min_length=1, max_length=100)
+    email: EmailStr | None = Field(default=None, max_length=255)
     phone: str | None = Field(None, max_length=50)
     job_title: str | None = Field(None, max_length=150)
     account_id: uuid.UUID | None = None
@@ -229,7 +230,7 @@ class ContactResponse(BaseModel):
     owner_id: uuid.UUID
     first_name: str
     last_name: str
-    email: EmailStr
+    email: EmailStr | None = None
     phone: str | None
     job_title: str | None
     lead_score: Decimal

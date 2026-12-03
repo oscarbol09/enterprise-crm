@@ -148,7 +148,7 @@ async def import_contacts_csv(
             )
         ).all()
     )
-    contacts_by_email: dict[str, Contact] = {c.email.lower(): c for c in existing_contacts}
+    contacts_by_email: dict[str, Contact] = {c.email.lower(): c for c in existing_contacts if c.email}
 
     existing_accounts = list(
         (
@@ -509,22 +509,16 @@ async def rollback_import_batch(
         reverted_deals = len(deal_uuids)
 
     if contact_uuids:
-        contacts_to_revert = list(
-            (
-                await db.scalars(
-                    select(Contact).where(
-                        Contact.tenant_id == tenant_id,
-                        Contact.id.in_(contact_uuids),
-                        Contact.deleted_at.is_(None),
-                    )
-                )
-            ).all()
+        result = await db.execute(
+            update(Contact)
+            .where(
+                Contact.tenant_id == tenant_id,
+                Contact.id.in_(contact_uuids),
+                Contact.deleted_at.is_(None),
+            )
+            .values(deleted_at=now)
         )
-        for contact in contacts_to_revert:
-            contact.deleted_at = now
-            if "#deleted-" not in contact.email:
-                contact.email = f"{contact.email}#deleted-{contact.id.hex[:8]}"
-        reverted_contacts = len(contacts_to_revert)
+        reverted_contacts = int(getattr(result, "rowcount", None) or len(contact_uuids))
 
     if account_uuids:
         await db.execute(
@@ -610,7 +604,7 @@ async def export_entity_csv(
                     sanitize_cell_for_export(c.id),
                     sanitize_cell_for_export(c.first_name),
                     sanitize_cell_for_export(c.last_name),
-                    sanitize_cell_for_export(c.email),
+                    sanitize_cell_for_export(c.email or ""),
                     sanitize_cell_for_export(c.phone),
                     sanitize_cell_for_export(c.job_title),
                     sanitize_cell_for_export(c.lifecycle_stage),

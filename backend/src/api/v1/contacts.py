@@ -7,7 +7,7 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -118,20 +118,21 @@ async def create_contact(
     current_user: AuthenticatedUser = Depends(require_roles(_WRITE_ROLES)),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    normalized_email = str(payload.email).strip().lower()
-    existing_contact = await db.scalar(
-        select(Contact).where(
-            Contact.tenant_id == current_user.tenant_id,
-            Contact.email == normalized_email,
-            Contact.deleted_at.is_(None),
+    normalized_email = str(payload.email).strip().lower() if payload.email else None
+    if normalized_email is not None:
+        existing_contact = await db.scalar(
+            select(Contact).where(
+                Contact.tenant_id == current_user.tenant_id,
+                func.lower(Contact.email) == normalized_email,
+                Contact.deleted_at.is_(None),
+            )
         )
-    )
-    if existing_contact:
-        raise AppHTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"A contact with email '{normalized_email}' already exists in this tenant (ID: {existing_contact.id}).",
-            error_code="CONTACT_EMAIL_CONFLICT",
-        )
+        if existing_contact:
+            raise AppHTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"A contact with email '{normalized_email}' already exists in this tenant (ID: {existing_contact.id}).",
+                error_code="CONTACT_EMAIL_CONFLICT",
+            )
 
     if payload.account_id:
         acc_exists = await db.scalar(
@@ -174,9 +175,10 @@ async def create_contact(
         async with db.begin_nested():
             await db.flush()
     except IntegrityError as exc:
-        raise HTTPException(
+        raise AppHTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"A contact with email '{normalized_email}' already exists in this tenant.",
+            error_code="CONTACT_EMAIL_CONFLICT",
         ) from exc
 
     if payload.account_id:
@@ -193,7 +195,7 @@ async def create_contact(
         )
 
     profile_summary = (
-        f"{new_contact.first_name} {new_contact.last_name} ({new_contact.email}) "
+        f"{new_contact.first_name} {new_contact.last_name} ({new_contact.email or 'no-email'}) "
         f"- {new_contact.job_title or 'N/A'} [{new_contact.lifecycle_stage}]"
     )
     await upsert_entity_embedding(
@@ -316,12 +318,31 @@ async def update_contact(
     for field, value in updates.items():
         if field == "source_channel" and isinstance(value, str):
             value = value.lower()
+        elif field == "email":
+            value = str(value).strip().lower() if value else None
         old_val = getattr(contact, field, None)
         setattr(contact, field, value)
         changes_diff[field] = {
             "old": str(old_val) if old_val is not None else None,
             "new": str(value) if value is not None else None,
         }
+
+    target_email = contact.email
+    if "email" in updates and target_email is not None:
+        conflict = await db.scalar(
+            select(Contact.id).where(
+                Contact.tenant_id == current_user.tenant_id,
+                Contact.id != contact.id,
+                func.lower(Contact.email) == target_email,
+                Contact.deleted_at.is_(None),
+            )
+        )
+        if conflict:
+            raise AppHTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"A contact with email '{target_email}' already exists in this tenant.",
+                error_code="CONTACT_EMAIL_CONFLICT",
+            )
 
     await record_entity_audit(
         db,
@@ -333,7 +354,15 @@ async def update_contact(
         changes=changes_diff,
     )
 
-    await db.flush()
+    try:
+        async with db.begin_nested():
+            await db.flush()
+    except IntegrityError as exc:
+        raise AppHTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A contact with email '{target_email}' already exists in this tenant.",
+            error_code="CONTACT_EMAIL_CONFLICT",
+        ) from exc
     await db.refresh(contact)
     return contact
 
@@ -361,7 +390,6 @@ async def delete_contact(
     now = datetime.now(UTC)
     original_email = contact.email
     contact.deleted_at = now
-    contact.email = f"{original_email}#deleted-{contact.id.hex[:8]}"
 
     await record_entity_audit(
         db,
@@ -401,7 +429,7 @@ async def restore_contact(
             detail=f"Soft-deleted contact {contact_id} not found.",
         )
 
-    restored_email = contact.email.split("#deleted-")[0]
+    restored_email = contact.email.split("#deleted-")[0].strip().lower() if contact.email else None
     contact.email = restored_email
     contact.deleted_at = None
 
@@ -418,9 +446,10 @@ async def restore_contact(
         async with db.begin_nested():
             await db.flush()
     except IntegrityError as exc:
-        raise HTTPException(
+        raise AppHTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"An active contact with email '{restored_email}' already exists in this tenant.",
+            error_code="CONTACT_EMAIL_CONFLICT",
         ) from exc
     await db.refresh(contact)
     return contact
@@ -617,7 +646,7 @@ async def merge_contacts(
     merged_meta.update(target.metadata_ or {})
     secondary_emails = list(merged_meta.get("secondary_emails", []))
     source_original_email = source.email
-    if source_original_email not in secondary_emails and source_original_email != target.email:
+    if source_original_email and source_original_email not in secondary_emails and source_original_email != target.email:
         secondary_emails.append(source_original_email)
     merged_meta["secondary_emails"] = secondary_emails
     target.metadata_ = merged_meta
@@ -626,7 +655,6 @@ async def merge_contacts(
     now = datetime.now(UTC)
     source.merged_into_id = target.id
     source.deleted_at = now
-    source.email = f"{source_original_email}#merged-{source.id.hex[:8]}"
 
     await record_entity_audit(
         db,
