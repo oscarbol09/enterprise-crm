@@ -68,8 +68,11 @@ services:
       CRM_APP_DB_PASSWORD: ${CRM_APP_DB_PASSWORD:-crm_app_dev_pass}
       MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-postgresql+asyncpg://crm_user:crm_secure_pass@postgres:5432/crm_enterprise_db}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-jwt-secret-key-change-before-staging-or-prod-32bytes}
       APPLICATION_ENCRYPTION_KEY_B64: ${APPLICATION_ENCRYPTION_KEY_B64:-ZGV2LW9ubHktMzItYnl0ZS1hZXMta2V5LWNoYW5nZSE=}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
       FEATURE_AI_COPILOT: ${FEATURE_AI_COPILOT:-false}
       ALLOW_OFFLINE_AI_STUB: ${ALLOW_OFFLINE_AI_STUB:-true}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-["http://localhost:3000","http://127.0.0.1:3000"]}
@@ -100,7 +103,7 @@ services:
       dockerfile: Dockerfile
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
-        NEXT_PUBLIC_FEATURE_AI_COPILOT: ${FEATURE_AI_COPILOT:-false}
+        NEXT_PUBLIC_FEATURE_AI_COPILOT: ${NEXT_PUBLIC_FEATURE_AI_COPILOT:-${FEATURE_AI_COPILOT:-false}}
     container_name: crm-frontend
     ports:
       - "3000:3000"

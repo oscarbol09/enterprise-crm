@@ -14,7 +14,7 @@ Enterprise CRM is moving from an advanced MVP to a CRM a sales team can run in p
 Closed the record-visibility leaks between sales reps, made Alembic the only schema source, locked backend dependencies with hashes, added liveness/readiness probes and per-account login rate limits, put the AI copilot behind a flag, and relicensed to AGPL-3.0-only with a commercial option. See the `[Unreleased]` section of `CHANGELOG.md`.
 
 Still open:
-- [ ] `docker compose up --build` from scratch on a clean machine.
+- [x] `docker compose up --build` from scratch on a clean machine (verified in WSL2 Ubuntu with healthy `postgres`, `redis`, `migrate`, `backend`, `frontend` and seed/login smoke test).
 - [ ] Confirm Dependabot regenerates the hashed `requirements*.txt` locks correctly on its first backend PR; otherwise move to `uv.lock` and Dependabot's `uv` ecosystem.
 
 ## Milestone 1: Core CRM (in progress)
