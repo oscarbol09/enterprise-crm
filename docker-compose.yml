@@ -109,9 +109,11 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api/bff}
         NEXT_PUBLIC_FEATURE_AI_COPILOT: ${NEXT_PUBLIC_FEATURE_AI_COPILOT:-${FEATURE_AI_COPILOT:-false}}
     container_name: crm-frontend
+    environment:
+      INTERNAL_API_URL: ${INTERNAL_API_URL:-http://backend:8000/api/v1}
     ports:
       - "3000:3000"
     depends_on:

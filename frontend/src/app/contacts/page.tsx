@@ -308,7 +308,7 @@ function ContactsPageContent() {
     const fullName = `${c.first_name} ${c.last_name}`.toLowerCase();
     return (
       fullName.includes(q) ||
-      c.email.toLowerCase().includes(q) ||
+      (c.email ?? "").toLowerCase().includes(q) ||
       (c.job_title && c.job_title.toLowerCase().includes(q))
     );
   });
