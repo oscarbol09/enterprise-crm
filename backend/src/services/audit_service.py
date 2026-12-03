@@ -109,47 +109,43 @@ def decode_timeline_cursor(cursor: str) -> tuple[datetime, uuid.UUID] | None:
         return None
 
 
-def paginate_interactions_with_cursor(
-    interactions: list[Interaction],
+def _normalize_cursor_timestamp(session: AsyncSession, ts: datetime) -> datetime:
+    ts_utc = ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts.astimezone(UTC)
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "sqlite":
+        return ts_utc.replace(tzinfo=None)
+    return ts_utc
+
+
+async def fetch_interaction_timeline_page(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    where_clause: Any,
     cursor: str | None,
     limit: int,
 ) -> tuple[list[Interaction], str | None]:
     """
-    Applies deterministic keyset filtering `(occurred_at, id)` sorted descending
-    and produces the `next_cursor` token when more items exist.
+    Executes keyset-paginated interaction queries strictly in SQL using
+    `(occurred_at DESC, id DESC)` + `LIMIT (limit + 1)`.
     """
-    # Ensure deterministic descending sort by (occurred_at, id)
-    sorted_items = sorted(
-        interactions,
-        key=lambda x: (
-            x.occurred_at.replace(tzinfo=UTC) if x.occurred_at.tzinfo is None else x.occurred_at,
-            str(x.id),
-        ),
-        reverse=True,
-    )
-
+    stmt = select(Interaction).where(Interaction.tenant_id == tenant_id, where_clause)
     if cursor:
         decoded = decode_timeline_cursor(cursor)
         if decoded:
             cursor_ts, cursor_id = decoded
-            cursor_ts_aware = cursor_ts.replace(tzinfo=UTC) if cursor_ts.tzinfo is None else cursor_ts
-            filtered: list[Interaction] = []
-            for item in sorted_items:
-                item_ts = (
-                    item.occurred_at.replace(tzinfo=UTC)
-                    if item.occurred_at.tzinfo is None
-                    else item.occurred_at
+            bound_ts = _normalize_cursor_timestamp(session, cursor_ts)
+            stmt = stmt.where(
+                or_(
+                    Interaction.occurred_at < bound_ts,
+                    and_(Interaction.occurred_at == bound_ts, Interaction.id < cursor_id),
                 )
-                if (item_ts, str(item.id)) < (cursor_ts_aware, str(cursor_id)):
-                    filtered.append(item)
-            sorted_items = filtered
-
-    page = sorted_items[:limit]
-    next_cursor: str | None = None
-    if len(sorted_items) > limit and page:
-        last = page[-1]
-        next_cursor = encode_timeline_cursor(last.occurred_at, last.id)
-
+            )
+    stmt = stmt.order_by(Interaction.occurred_at.desc(), Interaction.id.desc()).limit(limit + 1)
+    items = list((await session.scalars(stmt)).all())
+    has_more = len(items) > limit
+    page = items[:limit]
+    next_cursor = encode_timeline_cursor(page[-1].occurred_at, page[-1].id) if has_more and page else None
     return page, next_cursor
 
 

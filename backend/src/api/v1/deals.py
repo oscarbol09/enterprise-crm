@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.dependencies import get_tenant_db, get_verified_user, require_roles
+from src.core.exceptions import AppHTTPException
 from src.models.entities import (
     Contact,
     Deal,
@@ -46,6 +47,7 @@ from src.services.currency_service import (
     resolve_exchange_rate_to_usd,
 )
 from src.services.custom_fields_service import (
+    apply_custom_field_sql_filter,
     matches_custom_field_filter,
     validate_entity_custom_fields,
 )
@@ -105,13 +107,14 @@ async def list_deals(
     if q and q.strip():
         stmt = stmt.where(Deal.title.ilike(f"%{q.strip()}%"))
 
+    stmt, cf_applied_in_sql = apply_custom_field_sql_filter(stmt, Deal, db, cf_key, cf_value)
     stmt = apply_sql_keyset_cursor(stmt, Deal, cursor)
     stmt = stmt.order_by(Deal.created_at.desc(), Deal.id.desc())
-    if not cf_key:
+    if cf_applied_in_sql:
         stmt = stmt.limit(limit + 1)
 
     rows = list((await db.scalars(stmt)).all())
-    if cf_key:
+    if cf_key and not cf_applied_in_sql:
         rows = [d for d in rows if matches_custom_field_filter(d.metadata_, cf_key, cf_value)]
 
     page, next_cursor = slice_keyset_page(rows, limit)
@@ -318,9 +321,10 @@ async def update_deal(
         "exchange_rate_to_usd" in updates
         or ("currency" in updates and updates["currency"] != deal.currency)
     ):
-        raise HTTPException(
+        raise AppHTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Cannot modify currency or historical exchange rate on a closed deal.",
+            error_code="DEAL_CURRENCY_LOCKED",
         )
 
     current_stage = await db.scalar(

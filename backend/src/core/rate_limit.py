@@ -8,10 +8,11 @@ from collections.abc import Callable
 from typing import Literal
 
 import structlog
-from fastapi import HTTPException, Request, status
+from fastapi import Request, status
 from redis.asyncio import Redis
 
 from src.core.config import settings
+from src.core.exceptions import AppHTTPException
 from src.core.security import decode_access_token
 
 logger = structlog.get_logger(__name__)
@@ -96,9 +97,10 @@ async def enforce_rate_limit(scope: str, identity: str, limit: int, window_secon
         allowed = _check_memory_window(key, limit, window_seconds)
 
     if not allowed:
-        raise HTTPException(
+        raise AppHTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Rate limit exceeded for {scope}. Retry after {window_seconds} seconds.",
+            error_code="RATE_LIMIT_EXCEEDED",
             headers={"Retry-After": str(window_seconds)},
         )
 

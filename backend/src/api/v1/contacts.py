@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.dependencies import get_tenant_db, get_verified_user, require_roles
+from src.core.exceptions import AppHTTPException
 from src.models.entities import (
     Account,
     CompanyAffiliation,
@@ -34,11 +35,12 @@ from src.schemas.crm import (
 )
 from src.services.audit_service import (
     apply_sql_keyset_cursor,
-    paginate_interactions_with_cursor,
+    fetch_interaction_timeline_page,
     record_entity_audit,
     slice_keyset_page,
 )
 from src.services.custom_fields_service import (
+    apply_custom_field_sql_filter,
     matches_custom_field_filter,
     validate_entity_custom_fields,
 )
@@ -89,13 +91,14 @@ async def list_contacts(
     if lifecycle_stage:
         stmt = stmt.where(Contact.lifecycle_stage == lifecycle_stage)
 
+    stmt, cf_applied_in_sql = apply_custom_field_sql_filter(stmt, Contact, db, cf_key, cf_value)
     stmt = apply_sql_keyset_cursor(stmt, Contact, cursor)
     stmt = stmt.order_by(Contact.created_at.desc(), Contact.id.desc())
-    if not cf_key:
+    if cf_applied_in_sql:
         stmt = stmt.limit(limit + 1)
 
     rows = list((await db.scalars(stmt)).all())
-    if cf_key:
+    if cf_key and not cf_applied_in_sql:
         rows = [c for c in rows if matches_custom_field_filter(c.metadata_, cf_key, cf_value)]
 
     page, next_cursor = slice_keyset_page(rows, limit)
@@ -124,9 +127,10 @@ async def create_contact(
         )
     )
     if existing_contact:
-        raise HTTPException(
+        raise AppHTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"A contact with email '{normalized_email}' already exists in this tenant (ID: {existing_contact.id}).",
+            error_code="CONTACT_EMAIL_CONFLICT",
         )
 
     if payload.account_id:
@@ -479,20 +483,13 @@ async def get_contact_timeline(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Contact {contact_id} not found.")
     await verify_record_access(db, current_user, contact.owner_id, require_write=False)
 
-    all_interactions = list(
-        (
-            await db.scalars(
-                select(Interaction)
-                .where(
-                    Interaction.tenant_id == current_user.tenant_id,
-                    Interaction.contact_id == contact_id,
-                )
-                .order_by(Interaction.occurred_at.desc(), Interaction.id.desc())
-            )
-        ).all()
+    page_items, next_cursor = await fetch_interaction_timeline_page(
+        db,
+        tenant_id=current_user.tenant_id,
+        where_clause=(Interaction.contact_id == contact_id),
+        cursor=cursor,
+        limit=limit,
     )
-
-    page_items, next_cursor = paginate_interactions_with_cursor(all_interactions, cursor, limit)
     return CursorPaginatedTimelineResponse(
         items=[InteractionResponse.model_validate(item) for item in page_items],
         next_cursor=next_cursor,

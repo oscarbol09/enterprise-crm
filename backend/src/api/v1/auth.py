@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import settings
 from src.core.database import get_raw_db
 from src.core.dependencies import get_tenant_db, get_verified_user, require_roles
+from src.core.exceptions import AppHTTPException
 from src.core.rate_limit import enforce_rate_limit, rate_limit
 from src.models.entities import Tenant
 from src.schemas.crm import (
@@ -69,7 +70,11 @@ async def register(
     try:
         tokens = await register_workspace(db, payload)
     except WorkspaceConflictError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise AppHTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+            error_code="AUTH_WORKSPACE_CONFLICT",
+        ) from exc
 
     _set_refresh_cookie(response, tokens.refresh_token)
     return tokens
@@ -97,11 +102,16 @@ async def login(
     try:
         tokens = await authenticate_user(db, payload)
     except AmbiguousTenantError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise AppHTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+            error_code="AUTH_AMBIGUOUS_TENANT",
+        ) from exc
     except AuthenticationError as exc:
-        raise HTTPException(
+        raise AppHTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
+            error_code="AUTH_INVALID_CREDENTIALS",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
@@ -124,9 +134,10 @@ async def refresh_session(
 ):
     raw_token = (payload.refresh_token if payload and payload.refresh_token else None) or crm_refresh_token
     if not raw_token:
-        raise HTTPException(
+        raise AppHTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing refresh token cookie or payload.",
+            error_code="AUTH_MISSING_REFRESH_TOKEN",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
@@ -134,16 +145,18 @@ async def refresh_session(
         tokens = await rotate_refresh_token(db, raw_token)
     except TokenReuseDetectedError as exc:
         response.delete_cookie(key=REFRESH_COOKIE_NAME, path=REFRESH_COOKIE_PATH)
-        raise HTTPException(
+        raise AppHTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
+            error_code="AUTH_TOKEN_REUSE_DETECTED",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
     except AuthenticationError as exc:
         response.delete_cookie(key=REFRESH_COOKIE_NAME, path=REFRESH_COOKIE_PATH)
-        raise HTTPException(
+        raise AppHTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
+            error_code="AUTH_INVALID_REFRESH_TOKEN",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
