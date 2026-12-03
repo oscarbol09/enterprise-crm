@@ -40,12 +40,10 @@ async def test_postgres_forced_rls_prevents_cross_tenant_reads_and_writes() -> N
     try:
         # 1. Seed Tenant A & Tenant B using proper RLS context per tenant
         async with session_factory() as s:
-            t_a = Tenant(id=tenant_a_id, name="PG Tenant A", slug=f"pg-a-{tenant_a_id.hex[:6]}")
-            t_b = Tenant(id=tenant_b_id, name="PG Tenant B", slug=f"pg-b-{tenant_b_id.hex[:6]}")
-            s.add_all([t_a, t_b])
-            await s.flush()
-
+            # The tenants policy accepts only the row matching the bound tenant.
             await set_tenant_rls_context(s, tenant_a_id)
+            s.add(Tenant(id=tenant_a_id, name="PG Tenant A", slug=f"pg-a-{tenant_a_id.hex[:6]}"))
+            await s.flush()
             u_a = User(
                 id=user_a_id,
                 tenant_id=tenant_a_id,
@@ -84,6 +82,8 @@ async def test_postgres_forced_rls_prevents_cross_tenant_reads_and_writes() -> N
 
         async with session_factory() as s:
             await set_tenant_rls_context(s, tenant_b_id)
+            s.add(Tenant(id=tenant_b_id, name="PG Tenant B", slug=f"pg-b-{tenant_b_id.hex[:6]}"))
+            await s.flush()
             u_b = User(
                 id=user_b_id,
                 tenant_id=tenant_b_id,

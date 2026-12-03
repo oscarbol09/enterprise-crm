@@ -47,6 +47,23 @@ def _is_postgres(session: AsyncSession) -> bool:
     return bind is not None and bind.dialect.name == "postgresql"
 
 
+async def lookup_tenant_by_slug(session: AsyncSession, slug: str) -> tuple[uuid.UUID, bool] | None:
+    """Resolve a slug to (tenant_id, is_active) before any tenant is bound.
+
+    Under Postgres the runtime role cannot read `tenants` without a bound tenant, so the
+    lookup goes through a SECURITY DEFINER function that exposes only these two columns.
+    """
+    if _is_postgres(session):
+        row = (
+            await session.execute(
+                text("SELECT tenant_id, is_active FROM lookup_tenant_by_slug(:slug)"), {"slug": slug}
+            )
+        ).first()
+    else:
+        row = (await session.execute(select(Tenant.id, Tenant.is_active).where(Tenant.slug == slug))).first()
+    return (row[0], bool(row[1])) if row else None
+
+
 def _utc_expiry(days: int) -> datetime:
     return datetime.now(UTC) + timedelta(days=days)
 
@@ -100,8 +117,7 @@ async def register_workspace(session: AsyncSession, req: RegisterWorkspaceReques
     normalized_slug = req.tenant_slug.strip().lower()
     normalized_email = req.admin_email.strip().lower()
 
-    existing_tenant = await session.scalar(select(Tenant).where(Tenant.slug == normalized_slug))
-    if existing_tenant:
+    if await lookup_tenant_by_slug(session, normalized_slug):
         raise WorkspaceConflictError(f"Workspace slug '{normalized_slug}' is already registered.")
 
     tenant = Tenant(
@@ -111,11 +127,10 @@ async def register_workspace(session: AsyncSession, req: RegisterWorkspaceReques
         plan_tier="enterprise",
         is_active=True,
     )
+    # The tenants policy only accepts a row whose id matches the bound tenant, so bind first.
+    await set_tenant_rls_context(session, tenant.id)
     session.add(tenant)
     await session.flush()
-
-    # Bind Forced RLS context immediately before inserting tenant-scoped records
-    await set_tenant_rls_context(session, tenant.id)
 
     password_hash = await get_password_hash_async(req.password)
     admin_user = User(
@@ -140,9 +155,11 @@ async def _resolve_tenant_for_login(
     tenant_slug: str | None,
 ) -> Tenant:
     if tenant_slug:
-        tenant = await session.scalar(
-            select(Tenant).where(Tenant.slug == tenant_slug.strip().lower(), Tenant.is_active == True)  # noqa: E712
-        )
+        found = await lookup_tenant_by_slug(session, tenant_slug.strip().lower())
+        if not found or not found[1]:
+            raise AuthenticationError("Invalid credentials or inactive workspace.")
+        await set_tenant_rls_context(session, found[0])
+        tenant = await session.scalar(select(Tenant).where(Tenant.id == found[0]))
         if not tenant:
             raise AuthenticationError("Invalid credentials or inactive workspace.")
         return tenant
@@ -161,6 +178,7 @@ async def _resolve_tenant_for_login(
                 "Multiple workspaces found for this email. Please specify your workspace slug."
             )
         tenant_id = rows[0][0]
+        await set_tenant_rls_context(session, tenant_id)
         tenant = await session.scalar(select(Tenant).where(Tenant.id == tenant_id, Tenant.is_active == True))  # noqa: E712
         if not tenant:
             raise AuthenticationError("Workspace is inactive.")

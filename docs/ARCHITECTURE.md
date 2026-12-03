@@ -27,9 +27,10 @@ flowchart LR
    USING (tenant_id = get_current_tenant_id())
    WITH CHECK (tenant_id = get_current_tenant_id())
    ```
-   Runtime queries execute under `crm_app` (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`), while migrations run separately via `MIGRATION_DATABASE_URL` (`crm_user`). `python -m src.core.db_bootstrap` creates `crm_app` on first deploy, resets its password from `CRM_APP_DB_PASSWORD` on every deploy, and re-asserts those attributes. `tests/test_postgres_schema_invariants.py` fails the build if any table with a `tenant_id` column lacks forced RLS with both predicates.
+   The `tenants` table itself is under forced RLS too, keyed on its primary key: `USING`/`WITH CHECK (id = get_current_tenant_id())`. `crm_app` sees and updates only its own workspace row and has no `DELETE` or `TRUNCATE` on it; registration binds the new tenant's id before inserting the row.
+   Runtime queries execute under `crm_app` (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`), while migrations run separately via `MIGRATION_DATABASE_URL` (`crm_user`). `python -m src.core.db_bootstrap` creates `crm_app` on first deploy, resets its password from `CRM_APP_DB_PASSWORD` on every deploy, and re-asserts those attributes. `tests/test_postgres_schema_invariants.py` fails the build if any table with a `tenant_id` column lacks forced RLS with both predicates; `tests/test_postgres_tenant_isolation.py` covers the `tenants` table.
 4. **Controlled Pre-Auth Bootstrap (`SECURITY DEFINER`)**:
-   Before a user presents a JWT (during email+password login or cookie-based token refresh), PostgreSQL cannot resolve `app.current_tenant_id` directly. Narrow `SECURITY DEFINER` helper functions (`lookup_user_tenants_by_email(VARCHAR)` and `lookup_refresh_token_tenant(VARCHAR)` pinned with `SET search_path = public`) return only the minimal metadata required to bind the subsequent tenant transaction.
+   Before a user presents a JWT (during registration, email+password login or cookie-based token refresh), PostgreSQL cannot resolve `app.current_tenant_id` directly. Narrow `SECURITY DEFINER` helper functions (`lookup_tenant_by_slug(VARCHAR)`, `lookup_user_tenants_by_email(VARCHAR)` and `lookup_refresh_token_tenant(VARCHAR)` pinned with `SET search_path = public`) return only the minimal metadata required to bind the subsequent tenant transaction. They run as the migration role, which must own the tables and be a superuser or hold `BYPASSRLS`; under `FORCE ROW LEVEL SECURITY` a plain owner would see no rows.
 
 ### Record Visibility Inside a Tenant
 

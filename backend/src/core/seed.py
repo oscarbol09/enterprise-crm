@@ -9,11 +9,11 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import structlog
-from sqlalchemy import select
 
 from src.core.database import AsyncSessionLocal, set_tenant_rls_context
 from src.core.security import get_password_hash_async
 from src.models.entities import Account, Contact, Deal, Interaction, Tenant, User
+from src.services.auth_service import lookup_tenant_by_slug
 from src.services.embedding_service import upsert_entity_embedding
 from src.services.pipeline_service import ensure_default_pipeline
 
@@ -28,8 +28,7 @@ DEMO_REP_PASS = "DemoRep123!"  # noqa: S105
 
 async def seed_demo_workspace() -> None:
     async with AsyncSessionLocal() as session:
-        existing = await session.scalar(select(Tenant).where(Tenant.slug == DEMO_SLUG))
-        if existing:
+        if await lookup_tenant_by_slug(session, DEMO_SLUG):
             logger.info("Demo workspace already exists", tenant_slug=DEMO_SLUG)
             return
 
@@ -40,10 +39,9 @@ async def seed_demo_workspace() -> None:
             plan_tier="enterprise",
             is_active=True,
         )
+        await set_tenant_rls_context(session, tenant.id)
         session.add(tenant)
         await session.flush()
-
-        await set_tenant_rls_context(session, tenant.id)
 
         admin = User(
             id=uuid.uuid4(),
