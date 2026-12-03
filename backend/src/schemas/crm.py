@@ -22,6 +22,7 @@ class AuthenticatedUser(BaseModel):
     full_name: str
     role: str
     team_id: uuid.UUID | None = None
+    locale: Literal["es", "en"] = "es"
 
 
 class RegisterWorkspaceRequest(BaseModel):
@@ -80,8 +81,110 @@ class UserInfoResponse(BaseModel):
     email: EmailStr
     full_name: str
     role: str
+    team_id: uuid.UUID | None = None
+    locale: Literal["es", "en"] = "es"
     tenant_name: str | None = None
     tenant_slug: str | None = None
+
+
+class TeamCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., min_length=2, max_length=100)
+    description: str | None = Field(default=None, max_length=255)
+
+
+class TeamUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=2, max_length=100)
+    description: str | None = Field(default=None, max_length=255)
+
+
+class TeamResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    tenant_id: uuid.UUID
+    name: str
+    description: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class UserDirectoryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    tenant_id: uuid.UUID
+    email: EmailStr
+    full_name: str
+    role: str
+    team_id: uuid.UUID | None = None
+    locale: str = "es"
+    is_active: bool
+    created_at: datetime
+
+
+class UserInviteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr = Field(..., max_length=255)
+    full_name: str = Field(..., min_length=2, max_length=255)
+    role: Literal["admin", "sales_manager", "sales_rep", "readonly"] = "sales_rep"
+    team_id: uuid.UUID | None = None
+
+
+class UserInvitationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    tenant_id: uuid.UUID
+    email: EmailStr
+    full_name: str
+    role: str
+    team_id: uuid.UUID | None = None
+    expires_at: datetime
+    accepted_at: datetime | None = None
+    revoked_at: datetime | None = None
+    created_at: datetime
+
+
+class UserUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["admin", "sales_manager", "sales_rep", "readonly"] | None = None
+    team_id: uuid.UUID | None = None
+    is_active: bool | None = None
+
+
+class AcceptInviteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(..., min_length=16, max_length=512)
+    password: str = Field(..., min_length=8, max_length=128)
+    full_name: str | None = Field(default=None, min_length=2, max_length=255)
+    locale: Literal["es", "en"] = "es"
+
+
+class ForgotPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr = Field(..., max_length=255)
+    tenant_slug: str | None = Field(default=None, min_length=2, max_length=100, pattern=r"^[a-z0-9-]+$")
+
+
+class ResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(..., min_length=16, max_length=512)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class UserPreferencesUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    locale: Literal["es", "en"]
 
 
 class AuthTokenResponse(BaseModel):

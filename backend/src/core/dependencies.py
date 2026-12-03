@@ -81,13 +81,21 @@ async def get_verified_user(
     async with tenant_session_scope(current_user.tenant_id) as session:
         row = (
             await session.execute(
-                select(User.is_active, User.role, User.team_id, User.email, User.full_name, Tenant.is_active)
+                select(
+                    User.is_active,
+                    User.role,
+                    User.team_id,
+                    User.email,
+                    User.full_name,
+                    User.locale,
+                    Tenant.is_active,
+                )
                 .join(Tenant, Tenant.id == User.tenant_id)
                 .where(User.id == current_user.id, User.tenant_id == current_user.tenant_id)
             )
         ).first()
 
-    if row is None or not row[0] or not row[5]:
+    if row is None or not row[0] or not row[6]:
         raise AppHTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User account or tenant workspace is inactive or no longer exists",
@@ -96,7 +104,13 @@ async def get_verified_user(
         )
 
     return current_user.model_copy(
-        update={"role": row[1], "team_id": row[2], "email": row[3], "full_name": row[4]}
+        update={
+            "role": row[1],
+            "team_id": row[2],
+            "email": row[3],
+            "full_name": row[4],
+            "locale": row[5],
+        }
     )
 
 

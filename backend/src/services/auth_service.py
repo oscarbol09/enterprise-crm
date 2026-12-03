@@ -19,8 +19,14 @@ from src.core.security import (
     hash_token,
     verify_password_async,
 )
-from src.models.entities import RefreshToken, Tenant, User
-from src.schemas.crm import AuthTokenResponse, LoginRequest, RegisterWorkspaceRequest, UserInfoResponse
+from src.models.entities import PasswordResetToken, RefreshToken, Tenant, User, UserInvitation
+from src.schemas.crm import (
+    AcceptInviteRequest,
+    AuthTokenResponse,
+    LoginRequest,
+    RegisterWorkspaceRequest,
+    UserInfoResponse,
+)
 from src.services.pipeline_service import ensure_default_pipeline
 
 logger = structlog.get_logger(__name__)
@@ -40,6 +46,14 @@ class AmbiguousTenantError(Exception):
 
 class TokenReuseDetectedError(AuthenticationError):
     """Raised when a revoked refresh token is replayed (possible session hijack)."""
+
+
+class InvalidInvitationError(Exception):
+    """Raised when an invitation token is invalid, revoked, used, or expired."""
+
+
+class InvalidResetTokenError(Exception):
+    """Raised when a password reset token is invalid, used, or expired."""
 
 
 def _is_postgres(session: AsyncSession) -> bool:
@@ -111,6 +125,8 @@ async def _issue_token_pair(
             email=user.email,
             full_name=user.full_name,
             role=user.role,
+            team_id=user.team_id,
+            locale="en" if user.locale == "en" else "es",
             tenant_name=tenant.name,
             tenant_slug=tenant.slug,
         ),
@@ -296,3 +312,157 @@ async def revoke_refresh_family(session: AsyncSession, raw_refresh_token: str) -
             .values(is_revoked=True)
         )
         await session.flush()
+
+
+async def revoke_all_user_sessions(
+    session: AsyncSession, *, tenant_id: uuid.UUID, user_id: uuid.UUID
+) -> None:
+    await session.execute(
+        update(RefreshToken)
+        .where(RefreshToken.tenant_id == tenant_id, RefreshToken.user_id == user_id)
+        .values(is_revoked=True)
+    )
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
+
+
+async def accept_invitation(session: AsyncSession, req: AcceptInviteRequest) -> AuthTokenResponse:
+    token_hash = hash_token(req.token)
+    if _is_postgres(session):
+        row = (
+            await session.execute(
+                text("SELECT tenant_id, invitation_id FROM lookup_invitation_by_hash(:token_hash)"),
+                {"token_hash": token_hash},
+            )
+        ).first()
+        if not row:
+            raise InvalidInvitationError("Invitation token is invalid or expired.")
+        await set_tenant_rls_context(session, row[0])
+        invitation = await session.scalar(select(UserInvitation).where(UserInvitation.id == row[1]))
+    else:
+        invitation = await session.scalar(
+            select(UserInvitation).where(UserInvitation.token_hash == token_hash)
+        )
+
+    now = datetime.now(UTC)
+    if (
+        not invitation
+        or invitation.accepted_at is not None
+        or invitation.revoked_at is not None
+        or _ensure_utc(invitation.expires_at) <= now
+    ):
+        raise InvalidInvitationError("Invitation token is invalid or expired.")
+
+    tenant = await session.scalar(
+        select(Tenant).where(Tenant.id == invitation.tenant_id, Tenant.is_active == True)  # noqa: E712
+    )
+    if not tenant:
+        raise InvalidInvitationError("Target workspace is inactive.")
+
+    existing_user = await session.scalar(
+        select(User).where(
+            User.tenant_id == invitation.tenant_id,
+            func.lower(User.email) == invitation.email.strip().lower(),
+        )
+    )
+    if existing_user:
+        raise WorkspaceConflictError("A user with this email already exists in the workspace.")
+
+    password_hash = await get_password_hash_async(req.password)
+    new_user = User(
+        id=uuid.uuid4(),
+        tenant_id=invitation.tenant_id,
+        email=invitation.email.strip().lower(),
+        password_hash=password_hash,
+        full_name=(req.full_name or invitation.full_name).strip(),
+        role=invitation.role,
+        team_id=invitation.team_id,
+        locale=req.locale,
+        is_active=True,
+    )
+    session.add(new_user)
+    invitation.accepted_at = now
+    await session.flush()
+    return await _issue_token_pair(session, new_user, tenant)
+
+
+async def request_password_reset(
+    session: AsyncSession,
+    *,
+    email: str,
+    tenant_slug: str | None = None,
+) -> tuple[User, str] | None:
+    normalized_email = email.strip().lower()
+    try:
+        tenant = await _resolve_tenant_for_login(session, normalized_email, tenant_slug)
+    except (AuthenticationError, AmbiguousTenantError):
+        return None
+
+    await set_tenant_rls_context(session, tenant.id)
+    user = await session.scalar(
+        select(User).where(
+            User.tenant_id == tenant.id,
+            User.email == normalized_email,
+            User.is_active == True,  # noqa: E712
+        )
+    )
+    if not user:
+        return None
+
+    raw_token = generate_refresh_token()
+    reset_record = PasswordResetToken(
+        id=uuid.uuid4(),
+        tenant_id=tenant.id,
+        user_id=user.id,
+        token_hash=hash_token(raw_token),
+        expires_at=datetime.now(UTC) + timedelta(minutes=settings.PASSWORD_RESET_EXPIRE_MINUTES),
+    )
+    session.add(reset_record)
+    await session.flush()
+    return user, raw_token
+
+
+async def reset_password(session: AsyncSession, *, token: str, new_password: str) -> None:
+    token_hash = hash_token(token)
+    if _is_postgres(session):
+        row = (
+            await session.execute(
+                text("SELECT tenant_id, reset_id FROM lookup_password_reset_by_hash(:token_hash)"),
+                {"token_hash": token_hash},
+            )
+        ).first()
+        if not row:
+            raise InvalidResetTokenError("Password reset token is invalid or expired.")
+        await set_tenant_rls_context(session, row[0])
+        reset_record = await session.scalar(
+            select(PasswordResetToken).where(PasswordResetToken.id == row[1])
+        )
+    else:
+        reset_record = await session.scalar(
+            select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash)
+        )
+
+    now = datetime.now(UTC)
+    if (
+        not reset_record
+        or reset_record.used_at is not None
+        or _ensure_utc(reset_record.expires_at) <= now
+    ):
+        raise InvalidResetTokenError("Password reset token is invalid or expired.")
+
+    user = await session.scalar(
+        select(User).where(
+            User.id == reset_record.user_id,
+            User.tenant_id == reset_record.tenant_id,
+            User.is_active == True,  # noqa: E712
+        )
+    )
+    if not user:
+        raise InvalidResetTokenError("User account is inactive or no longer exists.")
+
+    user.password_hash = await get_password_hash_async(new_password)
+    reset_record.used_at = now
+    await revoke_all_user_sessions(session, tenant_id=reset_record.tenant_id, user_id=user.id)
+    await session.flush()
