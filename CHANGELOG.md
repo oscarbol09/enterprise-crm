@@ -34,6 +34,7 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 - Per-provider LLM model ids are read from `GEMINI_MODEL`, `ANTHROPIC_MODEL` and `OPENAI_MODEL`; an unknown provider is a configuration error instead of silently using a Gemini model.
 
 ### Fixed
+- Migration `0001` no longer enables the unused `uuid-ossp` extension (UUIDs come from the built-in `gen_random_uuid()`), so it runs on PostgreSQL builds that ship without it.
 - Copilot replies wrapped in Markdown blocks or surrounded by prose are now parsed: the first embedded JSON object that passes `LLMAnalysisOutput` validation is used.
 
 ## [1.0.0] - 2026-11-20

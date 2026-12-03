@@ -14,7 +14,6 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 _STATEMENTS = [
-    'CREATE EXTENSION IF NOT EXISTS "uuid-ossp"',
     'CREATE EXTENSION IF NOT EXISTS "pgcrypto"',
     'CREATE EXTENSION IF NOT EXISTS "vector"',
     'CREATE EXTENSION IF NOT EXISTS "pg_trgm"',
