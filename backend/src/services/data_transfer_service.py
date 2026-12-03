@@ -466,14 +466,20 @@ async def rollback_import_batch(
     tenant_id: uuid.UUID,
     actor_user_id: uuid.UUID,
     batch_id: uuid.UUID,
+    only_own_batches: bool,
 ) -> ImportBatchRollbackResponse:
-    """Atomically soft-deletes all accounts, contacts, and deals created by a CSV import batch."""
-    batch = await db.scalar(
-        select(ImportBatch).where(
-            ImportBatch.id == batch_id,
-            ImportBatch.tenant_id == tenant_id,
-        )
+    """Atomically soft-deletes all accounts, contacts, and deals created by a CSV import batch.
+
+    With `only_own_batches` a batch imported by someone else is reported as missing, so a rep
+    can neither undo a colleague's import nor learn that it exists.
+    """
+    stmt = select(ImportBatch).where(
+        ImportBatch.id == batch_id,
+        ImportBatch.tenant_id == tenant_id,
     )
+    if only_own_batches:
+        stmt = stmt.where(ImportBatch.created_by == actor_user_id)
+    batch = await db.scalar(stmt)
     if not batch:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

@@ -20,6 +20,8 @@ from src.services.rbac_service import get_visible_owner_ids
 data_transfer_router = APIRouter(prefix="/data", tags=["Data Migration & Safe Export"])
 
 _WRITE_ROLES = ["admin", "sales_manager", "sales_rep"]
+# Roles allowed to undo any import in the workspace; everyone else only undoes their own.
+_BATCH_MANAGER_ROLES = frozenset({"admin", "sales_manager"})
 
 
 @data_transfer_router.post(
@@ -57,6 +59,7 @@ async def rollback_csv_import_batch(
         tenant_id=current_user.tenant_id,
         actor_user_id=current_user.id,
         batch_id=batch_id,
+        only_own_batches=current_user.role not in _BATCH_MANAGER_ROLES,
     )
 
 

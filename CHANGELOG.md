@@ -12,6 +12,7 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 - Frontend dev dependency `cross-spawn` updated to 7.1.2 for GHSA-ghv9-86vm-4v8m (command injection on Windows when spawning batch files).
 - The backend runtime image now applies pending Debian security updates (`apt-get upgrade`), and CI always rebuilds the runtime stage of both images so Trivy scans current OS patches instead of a cached layer.
 - The `tenants` table is under forced RLS (migration `0004`): `crm_app` only sees and updates the bound workspace and can no longer delete workspaces. Registration and login by slug resolve the workspace through the new `lookup_tenant_by_slug` function.
+- A sales rep can only roll back CSV import batches they created; `admin` and `sales_manager` can still roll back any batch. A colleague's batch answers `404`.
 
 ### Changed
 - Relicensed the project from PolyForm Noncommercial 1.0.0 to `AGPL-3.0-only`, with a separate commercial license available from the maintainer (`LICENSING.md`). Contribution terms in `CONTRIBUTING.md` now include the grant needed to offer contributions under both licenses.

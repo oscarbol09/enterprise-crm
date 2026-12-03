@@ -5,13 +5,15 @@ structured win/loss analytics, and stage-gate header metadata.
 """
 
 import json
+import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from tests.conftest import register_and_login
+from tests.conftest import create_role_user_and_login, register_and_login
 
 
 async def _bootstrap(client: AsyncClient, slug: str) -> tuple[dict[str, str], list[dict]]:
@@ -63,6 +65,50 @@ async def test_csv_bundled_import_and_full_batch_rollback(client: AsyncClient):
     # Second rollback must be rejected with 409 Conflict
     rb_again = await client.post(f"/api/v1/data/imports/{batch_id}/rollback", headers=headers)
     assert rb_again.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_reps_roll_back_only_their_own_import_batches(
+    client: AsyncClient, test_session_factory: async_sessionmaker[AsyncSession]
+):
+    slug = "batch-owner"
+    admin = await register_and_login(client, slug=slug, email=f"admin@{slug}.io")
+    tenant_id = uuid.UUID(admin["user"]["tenant_id"])
+
+    async def login_as(email: str, role: str) -> dict[str, str]:
+        tokens = await create_role_user_and_login(client, test_session_factory, tenant_id, slug, email, role)
+        return {"Authorization": f"Bearer {tokens['access_token']}"}
+
+    importer = await login_as(f"importer@{slug}.io", "sales_rep")
+    other_rep = await login_as(f"other@{slug}.io", "sales_rep")
+    manager = await login_as(f"manager@{slug}.io", "sales_manager")
+
+    async def import_one(email: str) -> str:
+        resp = await client.post(
+            "/api/v1/data/contacts/import",
+            json={
+                "csv_content": f"First Name,Last Name,Email Address\nAna,Ruiz,{email}\n",
+                "dry_run": False,
+                "dedupe_strategy": "skip",
+            },
+            headers=importer,
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()["import_batch_id"]
+
+    first_batch = await import_one("ana@one.io")
+    second_batch = await import_one("ana@two.io")
+
+    foreign = await client.post(f"/api/v1/data/imports/{first_batch}/rollback", headers=other_rep)
+    assert foreign.status_code == 404
+    assert len((await client.get("/api/v1/contacts", headers=importer)).json()) == 2
+
+    own = await client.post(f"/api/v1/data/imports/{first_batch}/rollback", headers=importer)
+    assert own.status_code == 200, own.text
+
+    managed = await client.post(f"/api/v1/data/imports/{second_batch}/rollback", headers=manager)
+    assert managed.status_code == 200, managed.text
+    assert (await client.get("/api/v1/contacts", headers=importer)).json() == []
 
 
 @pytest.mark.asyncio
