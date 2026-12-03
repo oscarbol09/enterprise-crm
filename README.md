@@ -179,8 +179,10 @@ npm run build
 - **In-Memory Analytics and Timelines**: Forecast, funnel, attribution and win/loss endpoints load the scoped deals into Python and aggregate there, and interaction timelines sort in memory. This is exact but will need SQL aggregation once tenants hold tens of thousands of deals.
 - **Outbox Worker Execution**: Domain events are recorded atomically in `outbox_events` and claimed via `SELECT ... FOR UPDATE SKIP LOCKED` in `outbox_service.py`, ready to be invoked by a scheduled worker or webhook dispatcher; no separate background scheduler daemon is spawned inside the web worker containers.
 - **Session Persistence on Page Reload**: Access tokens are kept strictly in JavaScript memory (mitigating XSS exfiltration of bearer tokens via `localStorage`), paired with an `httpOnly` refresh cookie (`Path=/api/v1/auth`). In cross-origin local development (`localhost:3000` -> `localhost:8000`) or browsers blocking third-party cookies in production, both origin hosts should share a parent site behind a reverse proxy or BFF.
-- **SQLite vs. PostgreSQL Parity in Local Runs**: When `TEST_POSTGRES_URL` is unset, the PostgreSQL tests (`test_postgres_rls_integration.py`, `test_postgres_schema_invariants.py`) are skipped cleanly because SQLite lacks PostgreSQL RLS and `pgvector` operators; full Forced RLS verification executes inside GitHub Actions against `pgvector/pgvector:pg16`.
+- **SQLite vs. PostgreSQL Parity in Local Runs**: When `TEST_POSTGRES_URL` is unset, the PostgreSQL tests (`test_postgres_rls_integration.py`, `test_postgres_schema_invariants.py`, `test_postgres_tenant_isolation.py`) are skipped cleanly because SQLite lacks PostgreSQL RLS and `pgvector` operators; full Forced RLS verification executes inside GitHub Actions against `pgvector/pgvector:pg16`.
 - **Static Reference FX Table**: `currency_service.py` ships with deterministic fallback USD conversion rates (`USD`, `EUR`, `GBP`, `MXN`, `COP`, `BRL`, `CAD`) when callers do not pass an explicit `exchange_rate_to_usd`. Closed deals lock their FX rate permanently (`409 Conflict` on mutation), but live daily treasury feed ingestion (e.g., ECB/OpenExchangeRates) must be wired in production deployments requiring automated spot updates.
+
+Planned work and its order are tracked in [`ROADMAP.md`](ROADMAP.md).
 
 ## Contributing, Security & License
 
