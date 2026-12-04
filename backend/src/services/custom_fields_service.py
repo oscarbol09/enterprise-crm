@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.entities import CustomFieldDefinition
@@ -177,6 +177,36 @@ def _validate_single_field_value(defn: CustomFieldDefinition, val: Any) -> None:
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Custom field '{key}' must be a list of allowed options: {defn.allowed_values}.",
             )
+
+
+def apply_custom_field_sql_filter(
+    stmt: Any,
+    model: Any,
+    session: AsyncSession,
+    cf_key: str | None,
+    cf_value: str | None,
+) -> tuple[Any, bool]:
+    """
+    Pushes custom field JSONB filtering into PostgreSQL SQL (preserving `LIMIT` in SQL).
+    Returns `(stmt, applied_in_sql)`. SQLite test runs fall back to Python evaluation.
+    """
+    if not cf_key:
+        return stmt, True
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return stmt, False
+
+    if cf_value is None:
+        return stmt.where(model.metadata_.has_key(cf_key)), True
+    return (
+        stmt.where(
+            or_(
+                model.metadata_[cf_key].astext == str(cf_value),
+                model.metadata_[cf_key].contains([str(cf_value)]),
+            )
+        ),
+        True,
+    )
 
 
 def matches_custom_field_filter(

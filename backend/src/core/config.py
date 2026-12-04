@@ -60,6 +60,17 @@ class Settings(BaseSettings):
     # CORS & Security
     ALLOWED_HOSTS: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
+    # Frontend URL & Transactional Email (SMTP)
+    FRONTEND_BASE_URL: str = "http://localhost:3000"
+    SMTP_HOST: str | None = None
+    SMTP_PORT: int = 587
+    SMTP_USER: str | None = None
+    SMTP_PASSWORD: str | None = None
+    SMTP_FROM: str = "noreply@enterprisecrm.local"
+    SMTP_USE_TLS: bool = True
+    INVITATION_EXPIRE_HOURS: int = 72
+    PASSWORD_RESET_EXPIRE_MINUTES: int = 60
+
     # AI copilot and BYOK credential vault. Off by default: the routes are not mounted and the
     # optional `litellm` dependency (requirements-ai.txt) does not need to be installed.
     FEATURE_AI_COPILOT: bool = False

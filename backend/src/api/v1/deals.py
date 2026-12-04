@@ -4,8 +4,6 @@ Stage Transition, SCD Type 2 Stage History, Forecasting & Timeline.
 """
 
 import uuid
-from datetime import UTC, datetime
-from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
@@ -13,13 +11,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.dependencies import get_tenant_db, get_verified_user, require_roles
+from src.core.exceptions import AppHTTPException
 from src.models.entities import (
     Contact,
     Deal,
     DealParticipant,
     DealStageHistory,
     Interaction,
-    OutboxEvent,
     PipelineStage,
 )
 from src.schemas.crm import (
@@ -37,7 +35,6 @@ from src.schemas.crm import (
 )
 from src.services.audit_service import (
     apply_sql_keyset_cursor,
-    record_entity_audit,
     slice_keyset_page,
 )
 from src.services.currency_service import (
@@ -46,13 +43,13 @@ from src.services.currency_service import (
     resolve_exchange_rate_to_usd,
 )
 from src.services.custom_fields_service import (
+    apply_custom_field_sql_filter,
     matches_custom_field_filter,
     validate_entity_custom_fields,
 )
-from src.services.embedding_service import upsert_entity_embedding
 from src.services.pipeline_service import (
     apply_deal_stage_transition,
-    compute_forecast_category,
+    create_deal_with_initial_stage,
     ensure_default_pipeline,
 )
 from src.services.rbac_service import get_visible_owner_ids, verify_record_access
@@ -105,13 +102,14 @@ async def list_deals(
     if q and q.strip():
         stmt = stmt.where(Deal.title.ilike(f"%{q.strip()}%"))
 
+    stmt, cf_applied_in_sql = apply_custom_field_sql_filter(stmt, Deal, db, cf_key, cf_value)
     stmt = apply_sql_keyset_cursor(stmt, Deal, cursor)
     stmt = stmt.order_by(Deal.created_at.desc(), Deal.id.desc())
-    if not cf_key:
+    if cf_applied_in_sql:
         stmt = stmt.limit(limit + 1)
 
     rows = list((await db.scalars(stmt)).all())
-    if cf_key:
+    if cf_key and not cf_applied_in_sql:
         rows = [d for d in rows if matches_custom_field_filter(d.metadata_, cf_key, cf_value)]
 
     page, next_cursor = slice_keyset_page(rows, limit)
@@ -163,130 +161,21 @@ async def create_deal(
         if resolved_source_channel is None and contact.source_channel:
             resolved_source_channel = contact.source_channel
 
-    validated_metadata = await validate_entity_custom_fields(
+    return await create_deal_with_initial_stage(
         db,
-        current_user.tenant_id,
-        "deal",
-        payload.metadata,
-        stage_position=stage.position,
-    )
-
-    forecast = compute_forecast_category(
-        win_probability=stage.default_probability,
-        is_closed_won=stage.is_closed_won,
-        is_closed_lost=stage.is_closed_lost,
-    )
-
-    fx_rate = resolve_exchange_rate_to_usd(payload.currency, payload.exchange_rate_to_usd)
-    normalized_usd = compute_normalized_usd_amount(payload.amount, fx_rate)
-
-    now = datetime.now(UTC)
-    new_deal = Deal(
-        id=uuid.uuid4(),
         tenant_id=current_user.tenant_id,
-        pipeline_id=stage.pipeline_id,
-        stage_id=stage.id,
-        account_id=resolved_account_id,
-        contact_id=payload.contact_id,
         owner_id=current_user.id,
+        stage=stage,
         title=payload.title,
         amount=payload.amount,
         currency=payload.currency,
-        exchange_rate_to_usd=fx_rate,
-        normalized_amount_usd=normalized_usd,
+        exchange_rate_to_usd=payload.exchange_rate_to_usd,
+        account_id=resolved_account_id,
+        contact_id=payload.contact_id,
         expected_close_date=payload.expected_close_date,
-        forecast_category=forecast,
-        win_probability=stage.default_probability,
-        is_won=stage.is_closed_won,
-        is_lost=stage.is_closed_lost,
         source_channel=resolved_source_channel,
-        metadata_=validated_metadata,
-        stage_entered_at=now,
-        closed_at=now if (stage.is_closed_won or stage.is_closed_lost) else None,
+        metadata=payload.metadata,
     )
-    db.add(new_deal)
-    await db.flush()
-
-    # 1. Open initial SCD Type 2 Stage History entry
-    db.add(
-        DealStageHistory(
-            id=uuid.uuid4(),
-            tenant_id=current_user.tenant_id,
-            deal_id=new_deal.id,
-            from_stage_id=None,
-            to_stage_id=stage.id,
-            amount_at_transition=new_deal.amount,
-            win_probability_at_transition=new_deal.win_probability,
-            expected_close_date_at_transition=new_deal.expected_close_date,
-            changed_by=current_user.id,
-            entered_at=now,
-            exited_at=None,
-            duration_seconds=None,
-        )
-    )
-
-    # 2. Auto-enroll primary contact in Deal Buying Committee as 'champion'
-    if payload.contact_id:
-        db.add(
-            DealParticipant(
-                id=uuid.uuid4(),
-                tenant_id=current_user.tenant_id,
-                deal_id=new_deal.id,
-                contact_id=payload.contact_id,
-                buying_role="champion",
-                is_primary=True,
-                notes="Primary deal contact",
-            )
-        )
-
-    await upsert_entity_embedding(
-        session=db,
-        tenant_id=current_user.tenant_id,
-        entity_type="deal",
-        entity_id=new_deal.id,
-        text_content=f"{new_deal.title} ({new_deal.currency} {new_deal.amount}) - Stage: {stage.name}",
-    )
-
-    await record_entity_audit(
-        db,
-        tenant_id=current_user.tenant_id,
-        entity_type="deal",
-        entity_id=new_deal.id,
-        action="CREATE",
-        actor_user_id=current_user.id,
-        changes={
-            "title": new_deal.title,
-            "amount_decimal": str(new_deal.amount),
-            "stage_id": str(stage.id),
-        },
-    )
-
-    decimal_amount = Decimal(str(new_deal.amount)).quantize(Decimal("0.01"))
-    amount_cents = int((decimal_amount * Decimal("100")).to_integral_value())
-
-    db.add(
-        OutboxEvent(
-            id=uuid.uuid4(),
-            tenant_id=current_user.tenant_id,
-            aggregate_type="deal",
-            aggregate_id=new_deal.id,
-            event_type="DealCreated",
-            payload={
-                "deal_id": str(new_deal.id),
-                "title": new_deal.title,
-                "amount": str(decimal_amount),
-                "amount_decimal": str(decimal_amount),
-                "amount_cents": amount_cents,
-                "currency": new_deal.currency,
-                "stage_id": str(stage.id),
-                "created_by": str(current_user.id),
-            },
-            status="pending",
-        )
-    )
-    await db.flush()
-    await db.refresh(new_deal)
-    return new_deal
 
 
 @router.patch(
@@ -318,9 +207,10 @@ async def update_deal(
         "exchange_rate_to_usd" in updates
         or ("currency" in updates and updates["currency"] != deal.currency)
     ):
-        raise HTTPException(
+        raise AppHTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Cannot modify currency or historical exchange rate on a closed deal.",
+            error_code="DEAL_CURRENCY_LOCKED",
         )
 
     current_stage = await db.scalar(

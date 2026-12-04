@@ -7,11 +7,12 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.dependencies import get_tenant_db, get_verified_user, require_roles
+from src.core.exceptions import AppHTTPException
 from src.models.entities import (
     Account,
     CompanyAffiliation,
@@ -20,9 +21,11 @@ from src.models.entities import (
     DealParticipant,
     Interaction,
     OutboxEvent,
+    PipelineStage,
     Task,
 )
 from src.schemas.crm import (
+    AccountResponse,
     AuthenticatedUser,
     CompanyAffiliationResponse,
     ContactCreate,
@@ -30,19 +33,27 @@ from src.schemas.crm import (
     ContactResponse,
     ContactUpdate,
     CursorPaginatedTimelineResponse,
+    DealResponse,
     InteractionResponse,
+    LeadQualifyRequest,
+    LeadQualifyResponse,
 )
 from src.services.audit_service import (
     apply_sql_keyset_cursor,
-    paginate_interactions_with_cursor,
+    fetch_interaction_timeline_page,
     record_entity_audit,
     slice_keyset_page,
 )
 from src.services.custom_fields_service import (
+    apply_custom_field_sql_filter,
     matches_custom_field_filter,
     validate_entity_custom_fields,
 )
 from src.services.embedding_service import upsert_entity_embedding
+from src.services.pipeline_service import (
+    create_deal_with_initial_stage,
+    ensure_default_pipeline,
+)
 from src.services.rbac_service import get_visible_owner_ids, verify_record_access
 
 router = APIRouter(prefix="/contacts", tags=["Contacts"])
@@ -60,6 +71,7 @@ async def list_contacts(
     response: Response,
     q: str | None = Query(default=None, max_length=120),
     lifecycle_stage: str | None = Query(default=None),
+    lead_status: str | None = Query(default=None),
     cf_key: str | None = Query(default=None, max_length=100),
     cf_value: str | None = Query(default=None, max_length=255),
     cursor: str | None = Query(default=None),
@@ -88,14 +100,17 @@ async def list_contacts(
         )
     if lifecycle_stage:
         stmt = stmt.where(Contact.lifecycle_stage == lifecycle_stage)
+    if lead_status:
+        stmt = stmt.where(Contact.lead_status == lead_status)
 
-    stmt = apply_sql_keyset_cursor(stmt, Contact, cursor)
+    stmt, cf_applied_in_sql = apply_custom_field_sql_filter(stmt, Contact, db, cf_key, cf_value)
+    stmt = apply_sql_keyset_cursor(stmt, Contact, cursor, session=db)
     stmt = stmt.order_by(Contact.created_at.desc(), Contact.id.desc())
-    if not cf_key:
+    if cf_applied_in_sql:
         stmt = stmt.limit(limit + 1)
 
     rows = list((await db.scalars(stmt)).all())
-    if cf_key:
+    if cf_key and not cf_applied_in_sql:
         rows = [c for c in rows if matches_custom_field_filter(c.metadata_, cf_key, cf_value)]
 
     page, next_cursor = slice_keyset_page(rows, limit)
@@ -115,19 +130,21 @@ async def create_contact(
     current_user: AuthenticatedUser = Depends(require_roles(_WRITE_ROLES)),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    normalized_email = str(payload.email).strip().lower()
-    existing_contact = await db.scalar(
-        select(Contact).where(
-            Contact.tenant_id == current_user.tenant_id,
-            Contact.email == normalized_email,
-            Contact.deleted_at.is_(None),
+    normalized_email = str(payload.email).strip().lower() if payload.email else None
+    if normalized_email is not None:
+        existing_contact = await db.scalar(
+            select(Contact).where(
+                Contact.tenant_id == current_user.tenant_id,
+                func.lower(Contact.email) == normalized_email,
+                Contact.deleted_at.is_(None),
+            )
         )
-    )
-    if existing_contact:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"A contact with email '{normalized_email}' already exists in this tenant (ID: {existing_contact.id}).",
-        )
+        if existing_contact:
+            raise AppHTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"A contact with email '{normalized_email}' already exists in this tenant (ID: {existing_contact.id}).",
+                error_code="CONTACT_EMAIL_CONFLICT",
+            )
 
     if payload.account_id:
         acc_exists = await db.scalar(
@@ -161,6 +178,7 @@ async def create_contact(
         phone=payload.phone,
         job_title=payload.job_title,
         lifecycle_stage=payload.lifecycle_stage,
+        lead_status=payload.lead_status,
         source_channel=payload.source_channel.lower() if payload.source_channel else None,
         metadata_=validated_metadata,
     )
@@ -170,9 +188,10 @@ async def create_contact(
         async with db.begin_nested():
             await db.flush()
     except IntegrityError as exc:
-        raise HTTPException(
+        raise AppHTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"A contact with email '{normalized_email}' already exists in this tenant.",
+            error_code="CONTACT_EMAIL_CONFLICT",
         ) from exc
 
     if payload.account_id:
@@ -189,7 +208,7 @@ async def create_contact(
         )
 
     profile_summary = (
-        f"{new_contact.first_name} {new_contact.last_name} ({new_contact.email}) "
+        f"{new_contact.first_name} {new_contact.last_name} ({new_contact.email or 'no-email'}) "
         f"- {new_contact.job_title or 'N/A'} [{new_contact.lifecycle_stage}]"
     )
     await upsert_entity_embedding(
@@ -283,11 +302,13 @@ async def update_contact(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     contact = await db.scalar(
-        select(Contact).where(
+        select(Contact)
+        .where(
             Contact.id == contact_id,
             Contact.tenant_id == current_user.tenant_id,
             Contact.deleted_at.is_(None),
         )
+        .with_for_update()
     )
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Contact {contact_id} not found.")
@@ -295,6 +316,29 @@ async def update_contact(
     await verify_record_access(db, current_user, contact.owner_id, require_write=True)
 
     updates = payload.model_dump(exclude_unset=True)
+    for non_null_field in ("first_name", "last_name", "lifecycle_stage", "lead_status", "lead_score"):
+        if non_null_field in updates and updates[non_null_field] is None:
+            raise AppHTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Field '{non_null_field}' cannot be null.",
+                error_code="VALIDATION_ERROR",
+            )
+
+    if "account_id" in updates and updates["account_id"] is not None:
+        acc_exists = await db.scalar(
+            select(Account.id).where(
+                Account.id == updates["account_id"],
+                Account.tenant_id == current_user.tenant_id,
+                Account.deleted_at.is_(None),
+            )
+        )
+        if not acc_exists:
+            raise AppHTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Account {updates['account_id']} not found in this tenant.",
+                error_code="RESOURCE_NOT_FOUND",
+            )
+
     changes_diff: dict[str, dict[str, str | None]] = {}
 
     if "metadata" in updates:
@@ -312,12 +356,31 @@ async def update_contact(
     for field, value in updates.items():
         if field == "source_channel" and isinstance(value, str):
             value = value.lower()
+        elif field == "email":
+            value = str(value).strip().lower() if value else None
         old_val = getattr(contact, field, None)
         setattr(contact, field, value)
         changes_diff[field] = {
             "old": str(old_val) if old_val is not None else None,
             "new": str(value) if value is not None else None,
         }
+
+    target_email = contact.email
+    if "email" in updates and target_email is not None:
+        conflict = await db.scalar(
+            select(Contact.id).where(
+                Contact.tenant_id == current_user.tenant_id,
+                Contact.id != contact.id,
+                func.lower(Contact.email) == target_email,
+                Contact.deleted_at.is_(None),
+            )
+        )
+        if conflict:
+            raise AppHTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"A contact with email '{target_email}' already exists in this tenant.",
+                error_code="CONTACT_EMAIL_CONFLICT",
+            )
 
     await record_entity_audit(
         db,
@@ -329,7 +392,22 @@ async def update_contact(
         changes=changes_diff,
     )
 
-    await db.flush()
+    try:
+        async with db.begin_nested():
+            await db.flush()
+    except IntegrityError as exc:
+        err_text = str(exc.orig or exc).lower()
+        if "uq_tenant_contact_email_active" in err_text or "contacts.email" in err_text or "email" in err_text:
+            raise AppHTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"A contact with email '{target_email}' already exists in this tenant.",
+                error_code="CONTACT_EMAIL_CONFLICT",
+            ) from exc
+        raise AppHTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Integrity conflict while updating contact.",
+            error_code="CONFLICT",
+        ) from exc
     await db.refresh(contact)
     return contact
 
@@ -345,11 +423,13 @@ async def delete_contact(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     contact = await db.scalar(
-        select(Contact).where(
+        select(Contact)
+        .where(
             Contact.id == contact_id,
             Contact.tenant_id == current_user.tenant_id,
             Contact.deleted_at.is_(None),
         )
+        .with_for_update()
     )
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Contact {contact_id} not found.")
@@ -357,7 +437,6 @@ async def delete_contact(
     now = datetime.now(UTC)
     original_email = contact.email
     contact.deleted_at = now
-    contact.email = f"{original_email}#deleted-{contact.id.hex[:8]}"
 
     await record_entity_audit(
         db,
@@ -397,7 +476,7 @@ async def restore_contact(
             detail=f"Soft-deleted contact {contact_id} not found.",
         )
 
-    restored_email = contact.email.split("#deleted-")[0]
+    restored_email = contact.email.split("#deleted-")[0].strip().lower() if contact.email else None
     contact.email = restored_email
     contact.deleted_at = None
 
@@ -414,9 +493,10 @@ async def restore_contact(
         async with db.begin_nested():
             await db.flush()
     except IntegrityError as exc:
-        raise HTTPException(
+        raise AppHTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"An active contact with email '{restored_email}' already exists in this tenant.",
+            error_code="CONTACT_EMAIL_CONFLICT",
         ) from exc
     await db.refresh(contact)
     return contact
@@ -434,11 +514,13 @@ async def list_contact_affiliations(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     contact = await db.scalar(
-        select(Contact).where(
+        select(Contact)
+        .where(
             Contact.id == contact_id,
             Contact.tenant_id == current_user.tenant_id,
             Contact.deleted_at.is_(None),
         )
+        .with_for_update()
     )
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Contact {contact_id} not found.")
@@ -469,30 +551,25 @@ async def get_contact_timeline(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     contact = await db.scalar(
-        select(Contact).where(
+        select(Contact)
+        .where(
             Contact.id == contact_id,
             Contact.tenant_id == current_user.tenant_id,
             Contact.deleted_at.is_(None),
         )
+        .with_for_update()
     )
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Contact {contact_id} not found.")
     await verify_record_access(db, current_user, contact.owner_id, require_write=False)
 
-    all_interactions = list(
-        (
-            await db.scalars(
-                select(Interaction)
-                .where(
-                    Interaction.tenant_id == current_user.tenant_id,
-                    Interaction.contact_id == contact_id,
-                )
-                .order_by(Interaction.occurred_at.desc(), Interaction.id.desc())
-            )
-        ).all()
+    page_items, next_cursor = await fetch_interaction_timeline_page(
+        db,
+        tenant_id=current_user.tenant_id,
+        where_clause=(Interaction.contact_id == contact_id),
+        cursor=cursor,
+        limit=limit,
     )
-
-    page_items, next_cursor = paginate_interactions_with_cursor(all_interactions, cursor, limit)
     return CursorPaginatedTimelineResponse(
         items=[InteractionResponse.model_validate(item) for item in page_items],
         next_cursor=next_cursor,
@@ -620,7 +697,7 @@ async def merge_contacts(
     merged_meta.update(target.metadata_ or {})
     secondary_emails = list(merged_meta.get("secondary_emails", []))
     source_original_email = source.email
-    if source_original_email not in secondary_emails and source_original_email != target.email:
+    if source_original_email and source_original_email not in secondary_emails and source_original_email != target.email:
         secondary_emails.append(source_original_email)
     merged_meta["secondary_emails"] = secondary_emails
     target.metadata_ = merged_meta
@@ -629,7 +706,6 @@ async def merge_contacts(
     now = datetime.now(UTC)
     source.merged_into_id = target.id
     source.deleted_at = now
-    source.email = f"{source_original_email}#merged-{source.id.hex[:8]}"
 
     await record_entity_audit(
         db,
@@ -665,3 +741,225 @@ async def merge_contacts(
     await db.flush()
     await db.refresh(target)
     return target
+
+
+async def _resolve_qualify_stage(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    stage_id: uuid.UUID | None,
+) -> PipelineStage:
+    if stage_id is not None:
+        stage = await db.scalar(
+            select(PipelineStage).where(
+                PipelineStage.id == stage_id,
+                PipelineStage.tenant_id == tenant_id,
+            )
+        )
+        if not stage:
+            raise AppHTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Stage {stage_id} does not exist in this tenant.",
+                error_code="INVALID_PIPELINE_STAGE",
+            )
+        return stage
+
+    stages = await ensure_default_pipeline(db, tenant_id)
+    open_stages = [s for s in stages if not s.is_closed_won and not s.is_closed_lost]
+    return open_stages[0] if open_stages else stages[0]
+
+
+async def _resolve_qualify_account(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    owner_id: uuid.UUID,
+    contact: Contact,
+    payload: LeadQualifyRequest,
+) -> Account | None:
+    target_account_id = payload.account_id or contact.account_id
+    if target_account_id is not None:
+        account = await db.scalar(
+            select(Account).where(
+                Account.id == target_account_id,
+                Account.tenant_id == tenant_id,
+                Account.deleted_at.is_(None),
+            )
+        )
+        if payload.account_id is not None and account is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Account {payload.account_id} not found in this tenant.",
+            )
+        if account is not None:
+            return account
+
+    if not payload.account_name:
+        return None
+
+    account = Account(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        owner_id=owner_id,
+        name=payload.account_name,
+        industry=payload.account_industry,
+        metadata_={},
+    )
+    db.add(account)
+    await db.flush()
+    await record_entity_audit(
+        db,
+        tenant_id=tenant_id,
+        entity_type="account",
+        entity_id=account.id,
+        action="CREATE",
+        actor_user_id=owner_id,
+        changes={"name": account.name, "industry": account.industry},
+    )
+    return account
+
+
+@router.post(
+    "/{contact_id}/qualify",
+    response_model=LeadQualifyResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Atomically qualify a lead into an opportunity Deal and optional Account",
+)
+async def qualify_lead(
+    contact_id: uuid.UUID,
+    payload: LeadQualifyRequest,
+    current_user: AuthenticatedUser = Depends(require_roles(_WRITE_ROLES)),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    contact = await db.scalar(
+        select(Contact)
+        .where(
+            Contact.id == contact_id,
+            Contact.tenant_id == current_user.tenant_id,
+            Contact.deleted_at.is_(None),
+        )
+        .with_for_update()
+    )
+    if not contact:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Contact {contact_id} not found.",
+        )
+
+    await verify_record_access(db, current_user, contact.owner_id, require_write=True)
+
+    if contact.lead_status == "qualified":
+        raise AppHTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Contact {contact_id} has already been qualified.",
+            error_code="LEAD_ALREADY_QUALIFIED",
+        )
+
+    stage = await _resolve_qualify_stage(db, current_user.tenant_id, payload.stage_id)
+    account = await _resolve_qualify_account(
+        db,
+        tenant_id=current_user.tenant_id,
+        owner_id=current_user.id,
+        contact=contact,
+        payload=payload,
+    )
+    resolved_account_id = account.id if account is not None else None
+    resolved_source_channel = (
+        payload.source_channel.lower() if payload.source_channel else contact.source_channel
+    )
+
+    deal = await create_deal_with_initial_stage(
+        db,
+        tenant_id=current_user.tenant_id,
+        owner_id=current_user.id,
+        stage=stage,
+        title=payload.deal_title,
+        amount=payload.amount,
+        currency=payload.currency,
+        exchange_rate_to_usd=payload.exchange_rate_to_usd,
+        account_id=resolved_account_id,
+        contact_id=contact.id,
+        expected_close_date=payload.expected_close_date,
+        source_channel=resolved_source_channel,
+        metadata=payload.deal_metadata,
+    )
+
+    if resolved_account_id is not None:
+        contact.account_id = resolved_account_id
+        await db.execute(
+            update(CompanyAffiliation)
+            .where(
+                CompanyAffiliation.tenant_id == current_user.tenant_id,
+                CompanyAffiliation.contact_id == contact.id,
+                CompanyAffiliation.account_id != resolved_account_id,
+                CompanyAffiliation.is_primary.is_(True),
+            )
+            .values(is_primary=False)
+        )
+        existing_aff = await db.scalar(
+            select(CompanyAffiliation).where(
+                CompanyAffiliation.tenant_id == current_user.tenant_id,
+                CompanyAffiliation.account_id == resolved_account_id,
+                CompanyAffiliation.contact_id == contact.id,
+            )
+        )
+        if existing_aff is None:
+            db.add(
+                CompanyAffiliation(
+                    id=uuid.uuid4(),
+                    tenant_id=current_user.tenant_id,
+                    account_id=resolved_account_id,
+                    contact_id=contact.id,
+                    role_title=contact.job_title,
+                    is_primary=True,
+                )
+            )
+        else:
+            existing_aff.is_primary = True
+
+    prev_status = contact.lead_status
+    prev_stage = contact.lifecycle_stage
+    contact.lead_status = "qualified"
+    if contact.lifecycle_stage != "customer":
+        contact.lifecycle_stage = "sales_qualified"
+
+    await record_entity_audit(
+        db,
+        tenant_id=current_user.tenant_id,
+        entity_type="contact",
+        entity_id=contact.id,
+        action="QUALIFY",
+        actor_user_id=current_user.id,
+        changes={
+            "lead_status": {"old": prev_status, "new": contact.lead_status},
+            "lifecycle_stage": {"old": prev_stage, "new": contact.lifecycle_stage},
+            "deal_id": {"new": str(deal.id)},
+        },
+    )
+    db.add(
+        OutboxEvent(
+            id=uuid.uuid4(),
+            tenant_id=current_user.tenant_id,
+            aggregate_type="contact",
+            aggregate_id=contact.id,
+            event_type="LeadQualified",
+            payload={
+                "contact_id": str(contact.id),
+                "deal_id": str(deal.id),
+                "account_id": str(resolved_account_id) if resolved_account_id else None,
+                "qualified_by": str(current_user.id),
+            },
+            status="pending",
+        )
+    )
+
+    await db.flush()
+    await db.refresh(contact)
+    await db.refresh(deal)
+    if account is not None:
+        await db.refresh(account)
+
+    return LeadQualifyResponse(
+        contact=ContactResponse.model_validate(contact),
+        deal=DealResponse.model_validate(deal),
+        account=AccountResponse.model_validate(account) if account is not None else None,
+    )

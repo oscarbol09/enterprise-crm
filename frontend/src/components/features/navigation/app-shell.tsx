@@ -10,15 +10,20 @@ import {
   ClipboardCheck,
   Command,
   KeyRound,
+  Languages,
   LogOut,
   Menu,
   Moon,
+  ShieldCheck,
   Sun,
+  Target,
   TrendingUp,
   Users,
   X,
 } from "lucide-react";
 import { useAuth } from "../../../lib/auth-context";
+import { useAppLocale, useSafeTranslations } from "../../../lib/i18n/provider";
+import { isPublicPath } from "../../../lib/server/route-guard";
 import { CommandPalette } from "./command-palette";
 import { isAiCopilotEnabled } from "../../../lib/features";
 
@@ -26,11 +31,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { user, accessToken, isLoading, logout } = useAuth();
+  const { locale, setLocale } = useAppLocale();
+  const tNav = useSafeTranslations("nav");
+  const tCommon = useSafeTranslations("common");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isDarkTheme, setIsDarkTheme] = useState(false);
 
-  const isAuthPage = pathname === "/login";
+  const isAuthPage = isPublicPath(pathname || "/");
 
   const handleToggleTheme = () => {
     const nextDark = !isDarkTheme;
@@ -42,10 +50,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (isLoading) return;
     if (!user && !isAuthPage) {
       router.replace("/login");
-    } else if (user && isAuthPage) {
+    } else if (user && pathname === "/login") {
       router.replace("/deals");
     }
-  }, [isLoading, user, isAuthPage, router]);
+  }, [isLoading, user, isAuthPage, pathname, router]);
 
   if (isAuthPage) {
     return <div className="min-h-screen w-full bg-background">{children}</div>;
@@ -64,15 +72,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const navLinks = [
-    { name: "Pipeline", href: "/deals", icon: TrendingUp },
-    { name: "Reportes", href: "/reports", icon: BarChart3 },
-    { name: "Contactos", href: "/contacts", icon: Users },
-    { name: "Empresas", href: "/accounts", icon: Building2 },
-    { name: "Tareas", href: "/tasks", icon: CheckSquare },
+    { name: tNav("deals"), href: "/deals", icon: TrendingUp },
+    { name: tNav("leads"), href: "/leads", icon: Target },
+    { name: tNav("reports"), href: "/reports", icon: BarChart3 },
+    { name: tNav("contacts"), href: "/contacts", icon: Users },
+    { name: tNav("accounts"), href: "/accounts", icon: Building2 },
+    { name: tNav("tasks"), href: "/tasks", icon: CheckSquare },
+    ...(user.role === "admin"
+      ? [{ name: tNav("teamSettings"), href: "/settings/team", icon: ShieldCheck }]
+      : []),
     ...(isAiCopilotEnabled()
       ? [
-          { name: "Revisión IA", href: "/ai", icon: ClipboardCheck },
-          { name: "Claves API", href: "/settings/llm-credentials", icon: KeyRound },
+          { name: tNav("ai"), href: "/ai", icon: ClipboardCheck },
+          { name: tNav("llmCredentials"), href: "/settings/llm-credentials", icon: KeyRound },
         ]
       : []),
   ];
@@ -164,7 +176,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           >
             <span className="flex items-center gap-2">
               <Command className="h-3.5 w-3.5" />
-              <span>Buscar o saltar...</span>
+              <span>{tCommon("searchPlaceholder")}</span>
             </span>
             <kbd className="font-mono text-[10px] bg-card px-1.5 py-0.5 rounded border border-border">
               ⌘K
@@ -207,9 +219,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
+              onClick={() => void setLocale(locale === "es" ? "en" : "es")}
+              title={tCommon("languageLabel")}
+              aria-label={tCommon("languageLabel")}
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-mono text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+            >
+              <Languages className="h-3.5 w-3.5" />
+              <span>{locale.toUpperCase()}</span>
+            </button>
+            <button
+              type="button"
               onClick={handleToggleTheme}
-              title={isDarkTheme ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
-              aria-label={isDarkTheme ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
+              title={isDarkTheme ? tCommon("switchLight") : tCommon("switchDark")}
+              aria-label={isDarkTheme ? tCommon("switchLight") : tCommon("switchDark")}
               className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
             >
               {isDarkTheme ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -217,8 +239,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={handleLogout}
-              title="Cerrar sesión"
-              aria-label="Cerrar sesión"
+              title={tCommon("logout")}
+              aria-label={tCommon("logout")}
               className="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
             >
               <LogOut className="h-4 w-4" />

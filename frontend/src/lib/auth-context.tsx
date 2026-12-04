@@ -1,7 +1,12 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { LoginPayload, RegisterWorkspacePayload, UserInfo } from "../types/crm";
+import {
+  AuthTokenResponse,
+  LoginPayload,
+  RegisterWorkspacePayload,
+  UserInfo,
+} from "../types/crm";
 import {
   getAccessToken,
   loginUser,
@@ -19,6 +24,8 @@ interface AuthContextValue {
   login: (payload: LoginPayload) => Promise<void>;
   register: (payload: RegisterWorkspacePayload) => Promise<void>;
   logout: () => Promise<void>;
+  setSession?: (auth: AuthTokenResponse) => void;
+  updateLocalUser?: (patch: Partial<UserInfo>) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -80,6 +87,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(res.user);
   };
 
+  const setSession = (auth: AuthTokenResponse) => {
+    setAccessToken(auth.access_token);
+    setTokenState(auth.access_token);
+    setUser(auth.user);
+  };
+
+  const updateLocalUser = (patch: Partial<UserInfo>) => {
+    setUser((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+
   const logout = async () => {
     await logoutUser();
     setTokenState(null);
@@ -87,7 +104,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext value={{ user, accessToken, isLoading, login, register, logout }}>
+    <AuthContext value={{ user, accessToken, isLoading, login, register, logout, setSession, updateLocalUser }}>
       {children}
     </AuthContext>
   );

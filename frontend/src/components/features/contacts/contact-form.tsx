@@ -3,6 +3,7 @@
 import React, { useCallback, useState, useEffect } from "react";
 import { AlertCircle, Briefcase, Building2, Mail, Phone, Save, Wand2 } from "lucide-react";
 import { Account } from "../../../types/crm";
+import { useAppLocale } from "../../../lib/i18n/provider";
 import { Button } from "../../ui/button";
 
 export interface ContactFormData {
@@ -58,6 +59,7 @@ export function ContactForm({
   onCancel,
   isLoading = false,
 }: ContactFormProps) {
+  const { translateError } = useAppLocale();
   const [formData, setFormData] = useState<ContactFormData>(() =>
     buildInitialContactState(initialValues)
   );
@@ -77,7 +79,7 @@ export function ContactForm({
         if (value.trim().length > 100) return "Máximo 100 caracteres.";
         return null;
       case "email": {
-        if (!value.trim()) return "El correo electrónico es obligatorio.";
+        if (!value.trim()) return null;
         const emailRegex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
         if (!emailRegex.test(value.trim())) {
           return "Ingrese un correo electrónico válido (ej. usuario@empresa.com).";
@@ -204,8 +206,7 @@ export function ContactForm({
         // Ignore storage errors
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Error al guardar el contacto en el servidor.";
-      setServerError(msg);
+      setServerError(translateError(err, "Error al guardar el contacto en el servidor."));
     }
   };
 
@@ -248,9 +249,7 @@ export function ContactForm({
               htmlFor="email"
               className="text-xs font-medium text-foreground flex items-center justify-between"
             >
-              <span>
-                Correo Electrónico Corporativo <span className="text-destructive">*</span>
-              </span>
+              <span>Correo Electrónico Corporativo (opcional)</span>
             </label>
             {formData.email.includes("@") && (
               <button
@@ -269,7 +268,6 @@ export function ContactForm({
               id="email"
               name="email"
               type="email"
-              required
               aria-invalid={!!errors.email}
               aria-describedby={errors.email ? "email-error" : undefined}
               className={`w-full h-10 pl-9 pr-3 bg-background border rounded-md text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary ${

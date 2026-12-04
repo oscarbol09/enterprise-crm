@@ -17,10 +17,14 @@ from src.api.v1.custom_fields import (
 from src.api.v1.data_transfer import data_transfer_router
 from src.api.v1.deals import router as deals_router
 from src.api.v1.mcp import router as mcp_router
+from src.api.v1.teams import router as teams_router
+from src.api.v1.users import router as users_router
 from src.core.config import settings
 
 api_v1_router = APIRouter()
 api_v1_router.include_router(auth_router)
+api_v1_router.include_router(teams_router)
+api_v1_router.include_router(users_router)
 api_v1_router.include_router(accounts_router)
 api_v1_router.include_router(contacts_router)
 api_v1_router.include_router(deals_router)
