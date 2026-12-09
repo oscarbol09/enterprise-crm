@@ -15,6 +15,7 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 - A sales rep can only roll back CSV import batches they created; `admin` and `sales_manager` can still roll back any batch. A colleague's batch answers `404`.
 - `users.role` only accepts `admin`, `sales_manager`, `sales_rep` or `readonly` (constraint `ck_users_role`, migration `0005`), so an unknown role can no longer reach the permission checks.
 - Company affiliation endpoints (`/contacts/{id}/affiliations`, `/accounts/{id}/affiliations`) and `/ai/proposals` now enforce workspace `record_visibility_mode` (`owner_only` / `team`) consistently.
+- `sanitize_user_input_for_llm` now flags XML framing tags such as `</crm_interaction_content>` as suspicious, so `ai_audit_logs.is_safe_eval` is false for them, and strips tags with whitespace, attributes or a self-closing slash (for example `<system role="root">` or `<system/>`) instead of only escaping them.
 
 ### Changed
 - Relicensed the project from PolyForm Noncommercial 1.0.0 to `AGPL-3.0-only`, with a separate commercial license available from the maintainer (`LICENSING.md`). Contribution terms in `CONTRIBUTING.md` now include the grant needed to offer contributions under both licenses.

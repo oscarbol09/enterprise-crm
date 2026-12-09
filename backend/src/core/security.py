@@ -146,8 +146,14 @@ def constant_time_equals(a: str, b: str) -> bool:
 # 4. PROMPT INJECTION SANITIZATION & BOUNDARY FRAMING (OWASP LLM01)
 # ============================================================================
 CANONICAL_CRM_XML_TAG = "crm_interaction_content"
-_CANONICAL_TAG_RE = re.compile(rf"</?{CANONICAL_CRM_XML_TAG}\s*>", re.IGNORECASE)
-_SYSTEM_TAG_RE = re.compile(r"</?system\s*>", re.IGNORECASE)
+_CANONICAL_TAG_RE = re.compile(
+    rf"<\s*(?:/\s*)?{CANONICAL_CRM_XML_TAG}(?:\s[^>]*|/)?>",
+    re.IGNORECASE,
+)
+_SYSTEM_TAG_RE = re.compile(
+    r"<\s*(?:/\s*)?system(?:\s[^>]*|/)?>",
+    re.IGNORECASE,
+)
 
 SUSPICIOUS_PROMPT_PATTERNS = [
     re.compile(
@@ -175,17 +181,20 @@ SUSPICIOUS_PROMPT_PATTERNS = [
 def sanitize_user_input_for_llm(raw_text: str) -> tuple[str, bool]:
     """
     Sanitizes untrusted CRM interaction notes before placing them inside XML boundaries.
-    1. Flags known override/exfiltration heuristics for `ai_audit_logs.is_safe_eval`.
-    2. Strips framing tags case-insensitively.
+    1. Flags known override/exfiltration heuristics and XML framing tags for `ai_audit_logs.is_safe_eval`.
+    2. Strips framing tags case-insensitively (including optional attributes and whitespace).
     3. Applies `html.escape()` so untrusted input cannot break XML context delimiters.
     """
     if not raw_text:
         return "", False
 
-    is_suspicious = any(pattern.search(raw_text) for pattern in SUSPICIOUS_PROMPT_PATTERNS)
+    cleaned, canonical_count = _CANONICAL_TAG_RE.subn("", raw_text)
+    cleaned, system_count = _SYSTEM_TAG_RE.subn("", cleaned)
 
-    cleaned = _CANONICAL_TAG_RE.sub("", raw_text)
-    cleaned = _SYSTEM_TAG_RE.sub("", cleaned)
+    is_suspicious = bool(canonical_count or system_count) or any(
+        pattern.search(raw_text) for pattern in SUSPICIOUS_PROMPT_PATTERNS
+    )
+
     cleaned = html.escape(cleaned)
 
     return cleaned, is_suspicious
