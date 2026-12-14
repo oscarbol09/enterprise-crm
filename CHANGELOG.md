@@ -5,6 +5,7 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 ## [Unreleased]
 
 ### Security
+- Log redaction now walks nested dicts, lists and tuples, redacting sensitive keys at any depth, and scrubs `sk-...`, `AIza...` and `Bearer ...` credentials from every string value, including exception messages passed as `error=str(exc)`. The caller's objects are copied, not modified.
 - Record visibility (`owner_only` / `team`) is now enforced on every route that returns tenant data: deal sub-resources, task list and updates, analytics, CSV export, MCP tools and copilot search/summarize. `readonly` users can no longer export, and tasks validate the linked records and assignee.
 - Role, team and active status are read from the database on each request, so demotions and deactivations apply to tokens already issued.
 - Login is rate-limited per account (10 attempts / 15 min) in addition to per IP; copilot limits are per user. `FORWARDED_ALLOW_IPS` is documented for deployments behind a proxy.
