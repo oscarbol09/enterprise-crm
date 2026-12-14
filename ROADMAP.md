@@ -17,19 +17,19 @@ Still open:
 - [x] `docker compose up --build` from scratch on a clean machine (verified in WSL2 Ubuntu with healthy `postgres`, `redis`, `migrate`, `backend`, `frontend` and seed/login smoke test).
 - [ ] Confirm Dependabot regenerates the hashed `requirements*.txt` locks correctly on its first backend PR; otherwise move to `uv.lock` and Dependabot's `uv` ecosystem.
 
-## Milestone 1: Core CRM (in progress)
+## Milestone 1: Core CRM (done)
 
 Goal: a team can be invited, work leads and convert them into opportunities, in Spanish or English.
 
 - [x] Security debt: forced RLS on `tenants`, import rollback limited to the batch owner for reps, `users.role` restricted to the four known roles.
-- [ ] Stable error codes in API responses (`error_code` alongside `detail`).
-- [ ] Contacts: optional email, stored lowercase, unique only among non-deleted contacts.
-- [ ] Teams table and user management: invite by email (SMTP), accept invite, change role or team, deactivate (revokes sessions), password reset, per-user language; the last admin cannot be removed.
-- [ ] Leads: `lifecycle_stage` and `lead_status` (`new`, `attempting`, `connected`, `qualified`, `unqualified`) enforced in the database, a leads view, and an atomic qualify action that creates the opportunity.
-- [ ] Frontend foundation: TanStack Query, Zod validation, same-origin backend-for-frontend so the session survives a reload, server-side route guard.
-- [ ] Spanish and English with next-intl; API error codes translated on the client.
-- [ ] Screens: users and teams admin, invite and reset pages, leads view, contacts page split into modules.
-- [ ] Unified activity timeline paginated in SQL instead of in memory.
+- [x] Stable error codes in API responses (`error_code` alongside `detail`).
+- [x] Contacts: optional email, stored lowercase, unique only among non-deleted contacts.
+- [x] Teams table and user management: invite by email (SMTP), accept invite, change role or team, deactivate (revokes sessions), password reset, per-user language; the last admin cannot be removed.
+- [x] Leads: `lifecycle_stage` and `lead_status` (`new`, `attempting`, `connected`, `qualified`, `unqualified`) enforced in the database, a leads view, and an atomic qualify action that creates the opportunity.
+- [x] Frontend foundation: TanStack Query, Zod validation, same-origin backend-for-frontend so the session survives a reload, server-side route guard.
+- [x] Spanish and English with next-intl; API error codes translated on the client.
+- [x] Screens: users and teams admin, invite and reset pages, leads view, contacts page split into modules.
+- [x] Unified activity timeline paginated in SQL instead of in memory.
 
 Done when an admin invites a rep, the rep signs in, creates a lead and converts it into an opportunity, in both languages, with CI green.
 

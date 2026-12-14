@@ -17,6 +17,8 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 - Company affiliation endpoints (`/contacts/{id}/affiliations`, `/accounts/{id}/affiliations`) and `/ai/proposals` now enforce workspace `record_visibility_mode` (`owner_only` / `team`) consistently.
 
 ### Changed
+- Contact `email` is now optional (`NULL` allowed), stored lowercase, and enforced case-insensitively unique only among non-deleted contacts (`uq_tenant_contact_email_active`, migration `0006`).
+- Unified interaction timelines on contacts and accounts now paginate with SQL keyset queries (`fetch_interaction_timeline_page`), and `cf_key` custom-field filters execute directly in PostgreSQL JSONB queries when possible.
 - Relicensed the project from PolyForm Noncommercial 1.0.0 to `AGPL-3.0-only`, with a separate commercial license available from the maintainer (`LICENSING.md`). Contribution terms in `CONTRIBUTING.md` now include the grant needed to offer contributions under both licenses.
 - Alembic is the only schema source. `database/schema.sql` was removed and Docker Compose runs a one-shot `migrate` service (`db_bootstrap` + `alembic upgrade head`) before the backend starts.
 - The AI copilot and BYOK vault are disabled by default behind `FEATURE_AI_COPILOT` / `NEXT_PUBLIC_FEATURE_AI_COPILOT`; `litellm` moved to the optional `requirements-ai.txt`.
@@ -25,6 +27,10 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 - Repository line endings are normalized to LF via `.gitattributes`.
 
 ### Added
+- Structured `error_code` taxonomy in every HTTP, domain, and validation JSON response (`exceptions.py`), translated on the frontend per user locale.
+- Teams CRUD (`/api/v1/teams`), user lifecycle administration (`/api/v1/users`), single-use SMTP email invitations (`/users/invite`, `/auth/accept-invite`), anti-enumeration password reset (`/auth/forgot-password`, `/auth/reset-password`), per-user `locale` preference (`es`/`en`), and `LAST_ADMIN_PROTECTED` protection (migration `0007`).
+- Lead lifecycle tracking (`contacts.lead_status` + `CHECK` constraints `ck_contacts_lead_status` / `ck_contacts_lifecycle_stage`, migration `0008`) and atomic `POST /api/v1/contacts/{id}/qualify` conversion into an opportunity deal, initial stage history, primary buying participant, and optional account.
+- Next.js same-origin BFF (`/api/auth/*`, `/api/bff/*`) storing rotated refresh tokens in `httpOnly` `SameSite=Lax` cookies at `Path=/`, Next.js `proxy.ts` server route guard, Zod schema contracts, TanStack Query v5 hooks, `next-intl` Spanish/English i18n, `/leads`, `/settings/team`, `/invite/accept`, `/forgot-password`, `/reset-password`, and modularized contact directory components.
 - `/health/live` and `/health/ready` probes; readiness returns 503 without PostgreSQL and `degraded` without Redis.
 - Migration `0003` adds `id DESC` to the interaction timeline indexes and default privileges for `crm_app`.
 - PostgreSQL schema invariant tests (ORM/schema parity, forced RLS on every tenant table, runtime role privileges) and an upgrade/downgrade round trip in CI.

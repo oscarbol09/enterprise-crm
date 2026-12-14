@@ -6,7 +6,8 @@ This document describes the runtime topology, tenant isolation model, cryptograp
 
 ```mermaid
 flowchart LR
-    Browser["Next.js 16 Client (React 19)"] -->|"HTTPS / JSON + Bearer JWT + HttpOnly Cookie"| API["FastAPI Engine (Uvicorn)"]
+    Browser["Browser (Next.js 16 + React 19 + TanStack Query)"] -->|"Same-Origin /api/auth/* & /api/bff/* + HttpOnly Cookie"| BFF["Next.js Server Guard & BFF (proxy.ts)"]
+    BFF -->|"INTERNAL_API_URL + Bearer JWT + X-Forwarded-For"| API["FastAPI Engine (Uvicorn)"]
     API -->|"Slide-Window Rate Limit"| Redis["Redis 7"]
     API -->|"Least-Privilege Role: crm_app (NOBYPASSRLS)"| PG["PostgreSQL 16 + pgvector"]
     API -->|"Phase 2 Outbound HTTP (Outside DB Tx)"| LLM["Gemini / Claude / OpenAI (BYOK)"]

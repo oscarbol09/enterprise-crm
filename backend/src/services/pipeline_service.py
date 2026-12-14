@@ -3,14 +3,16 @@ Pipeline Domain Service: Default Stage Bootstrapping, Forecasting, SCD Type 2 St
 """
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.entities import (
     Deal,
+    DealParticipant,
     DealStageHistory,
     Interaction,
     OutboxEvent,
@@ -20,7 +22,12 @@ from src.models.entities import (
 )
 from src.schemas.crm import AuthenticatedUser
 from src.services.audit_service import record_entity_audit, resolve_interaction_hierarchy
+from src.services.currency_service import (
+    compute_normalized_usd_amount,
+    resolve_exchange_rate_to_usd,
+)
 from src.services.custom_fields_service import validate_entity_custom_fields
+from src.services.embedding_service import upsert_entity_embedding
 
 DEFAULT_STAGES_SPEC: list[tuple[str, int, Decimal, bool, bool]] = [
     ("Prospección", 1, Decimal("0.10"), False, False),
@@ -269,3 +276,144 @@ async def apply_deal_stage_transition(
 
 def build_actor_from_user(user: AuthenticatedUser) -> tuple[uuid.UUID, str]:
     return user.id, user.full_name
+
+
+async def create_deal_with_initial_stage(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    owner_id: uuid.UUID,
+    stage: PipelineStage,
+    title: str,
+    amount: Decimal,
+    currency: str,
+    exchange_rate_to_usd: Decimal | None = None,
+    account_id: uuid.UUID | None = None,
+    contact_id: uuid.UUID | None = None,
+    expected_close_date: date | None = None,
+    source_channel: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> Deal:
+    """Create a Deal with stage-gate validation, FX normalization, initial SCD Type 2 history, participant, and outbox event."""
+    validated_metadata = await validate_entity_custom_fields(
+        session,
+        tenant_id,
+        "deal",
+        metadata or {},
+        stage_position=stage.position,
+    )
+
+    forecast = compute_forecast_category(
+        win_probability=stage.default_probability,
+        is_closed_won=stage.is_closed_won,
+        is_closed_lost=stage.is_closed_lost,
+    )
+
+    fx_rate = resolve_exchange_rate_to_usd(currency, exchange_rate_to_usd)
+    normalized_usd = compute_normalized_usd_amount(amount, fx_rate)
+
+    now = datetime.now(UTC)
+    new_deal = Deal(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        pipeline_id=stage.pipeline_id,
+        stage_id=stage.id,
+        account_id=account_id,
+        contact_id=contact_id,
+        owner_id=owner_id,
+        title=title,
+        amount=amount,
+        currency=currency,
+        exchange_rate_to_usd=fx_rate,
+        normalized_amount_usd=normalized_usd,
+        expected_close_date=expected_close_date,
+        forecast_category=forecast,
+        win_probability=stage.default_probability,
+        is_won=stage.is_closed_won,
+        is_lost=stage.is_closed_lost,
+        source_channel=source_channel.lower() if source_channel else None,
+        metadata_=validated_metadata,
+        stage_entered_at=now,
+        closed_at=now if (stage.is_closed_won or stage.is_closed_lost) else None,
+    )
+    session.add(new_deal)
+    await session.flush()
+
+    session.add(
+        DealStageHistory(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            deal_id=new_deal.id,
+            from_stage_id=None,
+            to_stage_id=stage.id,
+            amount_at_transition=new_deal.amount,
+            win_probability_at_transition=new_deal.win_probability,
+            expected_close_date_at_transition=new_deal.expected_close_date,
+            changed_by=owner_id,
+            entered_at=now,
+            exited_at=None,
+            duration_seconds=None,
+        )
+    )
+
+    if contact_id:
+        session.add(
+            DealParticipant(
+                id=uuid.uuid4(),
+                tenant_id=tenant_id,
+                deal_id=new_deal.id,
+                contact_id=contact_id,
+                buying_role="champion",
+                is_primary=True,
+                notes="Primary deal contact",
+            )
+        )
+
+    await upsert_entity_embedding(
+        session=session,
+        tenant_id=tenant_id,
+        entity_type="deal",
+        entity_id=new_deal.id,
+        text_content=f"{new_deal.title} ({new_deal.currency} {new_deal.amount}) - Stage: {stage.name}",
+    )
+
+    await record_entity_audit(
+        session,
+        tenant_id=tenant_id,
+        entity_type="deal",
+        entity_id=new_deal.id,
+        action="CREATE",
+        actor_user_id=owner_id,
+        changes={
+            "title": new_deal.title,
+            "amount_decimal": str(new_deal.amount),
+            "stage_id": str(stage.id),
+        },
+    )
+
+    decimal_amount = Decimal(str(new_deal.amount)).quantize(Decimal("0.01"))
+    amount_cents = int((decimal_amount * Decimal("100")).to_integral_value())
+
+    session.add(
+        OutboxEvent(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            aggregate_type="deal",
+            aggregate_id=new_deal.id,
+            event_type="DealCreated",
+            payload={
+                "deal_id": str(new_deal.id),
+                "title": new_deal.title,
+                "amount": str(decimal_amount),
+                "amount_decimal": str(decimal_amount),
+                "amount_cents": amount_cents,
+                "currency": new_deal.currency,
+                "stage_id": str(stage.id),
+                "created_by": str(owner_id),
+            },
+            status="pending",
+        )
+    )
+    await session.flush()
+    await session.refresh(new_deal)
+    return new_deal

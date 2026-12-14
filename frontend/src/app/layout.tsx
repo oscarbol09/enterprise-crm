@@ -3,6 +3,8 @@ import localFont from "next/font/local";
 import React from "react";
 import "./globals.css";
 import { AuthProvider } from "../lib/auth-context";
+import { I18nProvider } from "../lib/i18n/provider";
+import { QueryProvider } from "../lib/query/query-provider";
 import { AppShell } from "../components/features/navigation/app-shell";
 
 // Self-hosted (OFL, see fonts/OFL-IBM-Plex.txt) so builds work offline and pages make no
@@ -38,9 +40,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="es" className={`h-full ${ibmPlexSans.variable} ${ibmPlexMono.variable}`}>
       <body className="h-full bg-background text-foreground font-sans antialiased">
-        <AuthProvider>
-          <AppShell>{children}</AppShell>
-        </AuthProvider>
+        <QueryProvider>
+          <AuthProvider>
+            <I18nProvider>
+              <AppShell>{children}</AppShell>
+            </I18nProvider>
+          </AuthProvider>
+        </QueryProvider>
       </body>
     </html>
   );

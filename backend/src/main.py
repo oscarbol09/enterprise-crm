@@ -15,6 +15,7 @@ from sqlalchemy import text
 from src.api.v1.router import api_v1_router
 from src.core import database
 from src.core.config import settings
+from src.core.exceptions import register_exception_handlers
 from src.core.logging import configure_logging
 from src.core.rate_limit import get_redis_client
 
@@ -70,17 +71,7 @@ async def add_security_headers_and_correlation(request: Request, call_next):
     return response
 
 
-@app.exception_handler(Exception)
-async def global_exception_handler(request: Request, exc: Exception):
-    logger.error("Unhandled internal server exception", path=request.url.path, error=str(exc))
-    return JSONResponse(
-        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content={
-            "error_code": "INTERNAL_SERVER_ERROR",
-            "message": "An unexpected error occurred while processing your request. The incident has been logged.",
-            "status": 500,
-        },
-    )
+register_exception_handlers(app)
 
 
 app.include_router(api_v1_router, prefix=settings.API_V1_STR)

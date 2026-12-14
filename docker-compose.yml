@@ -76,6 +76,13 @@ services:
       FEATURE_AI_COPILOT: ${FEATURE_AI_COPILOT:-false}
       ALLOW_OFFLINE_AI_STUB: ${ALLOW_OFFLINE_AI_STUB:-true}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-["http://localhost:3000","http://127.0.0.1:3000"]}
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:3000}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-noreply@enterprisecrm.local}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -102,9 +109,12 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api/bff}
         NEXT_PUBLIC_FEATURE_AI_COPILOT: ${NEXT_PUBLIC_FEATURE_AI_COPILOT:-${FEATURE_AI_COPILOT:-false}}
     container_name: crm-frontend
+    environment:
+      INTERNAL_API_URL: ${INTERNAL_API_URL:-http://backend:8000/api/v1}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
     ports:
       - "3000:3000"
     depends_on:

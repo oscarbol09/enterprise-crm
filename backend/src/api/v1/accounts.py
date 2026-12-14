@@ -39,11 +39,12 @@ from src.schemas.crm import (
 )
 from src.services.audit_service import (
     apply_sql_keyset_cursor,
-    paginate_interactions_with_cursor,
+    fetch_interaction_timeline_page,
     record_entity_audit,
     slice_keyset_page,
 )
 from src.services.custom_fields_service import (
+    apply_custom_field_sql_filter,
     matches_custom_field_filter,
     validate_entity_custom_fields,
 )
@@ -85,13 +86,14 @@ async def list_accounts(
             )
         )
 
+    stmt, cf_applied_in_sql = apply_custom_field_sql_filter(stmt, Account, db, cf_key, cf_value)
     stmt = apply_sql_keyset_cursor(stmt, Account, cursor)
     stmt = stmt.order_by(Account.created_at.desc(), Account.id.desc())
-    if not cf_key:
+    if cf_applied_in_sql:
         stmt = stmt.limit(limit + 1)
 
     rows = list((await db.scalars(stmt)).all())
-    if cf_key:
+    if cf_key and not cf_applied_in_sql:
         rows = [r for r in rows if matches_custom_field_filter(r.metadata_, cf_key, cf_value)]
 
     page, next_cursor = slice_keyset_page(rows, limit)
@@ -473,20 +475,13 @@ async def get_account_rollup_timeline(
     if deal_ids:
         predicates.append(Interaction.deal_id.in_(deal_ids))
 
-    all_interactions = list(
-        (
-            await db.scalars(
-                select(Interaction)
-                .where(
-                    Interaction.tenant_id == current_user.tenant_id,
-                    or_(*predicates),
-                )
-                .order_by(Interaction.occurred_at.desc(), Interaction.id.desc())
-            )
-        ).all()
+    page_items, next_cursor = await fetch_interaction_timeline_page(
+        db,
+        tenant_id=current_user.tenant_id,
+        where_clause=or_(*predicates),
+        cursor=cursor,
+        limit=limit,
     )
-
-    page_items, next_cursor = paginate_interactions_with_cursor(all_interactions, cursor, limit)
     return CursorPaginatedTimelineResponse(
         items=[InteractionResponse.model_validate(item) for item in page_items],
         next_cursor=next_cursor,
