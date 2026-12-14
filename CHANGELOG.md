@@ -5,6 +5,7 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 ## [Unreleased]
 
 ### Security
+- Log redaction now walks nested dicts, lists and tuples, redacting sensitive keys at any depth, and scrubs `sk-...`, `AIza...` and `Bearer ...` credentials from every string value, including exception messages passed as `error=str(exc)`. The caller's objects are copied, not modified.
 - Record visibility (`owner_only` / `team`) is now enforced on every route that returns tenant data: deal sub-resources, task list and updates, analytics, CSV export, MCP tools and copilot search/summarize. `readonly` users can no longer export, and tasks validate the linked records and assignee.
 - Role, team and active status are read from the database on each request, so demotions and deactivations apply to tokens already issued.
 - Login is rate-limited per account (10 attempts / 15 min) in addition to per IP; copilot limits are per user. `FORWARDED_ALLOW_IPS` is documented for deployments behind a proxy.
@@ -18,6 +19,8 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 - `sanitize_user_input_for_llm` now flags XML framing tags such as `</crm_interaction_content>` as suspicious, so `ai_audit_logs.is_safe_eval` is false for them, and strips tags with whitespace, attributes or a self-closing slash (for example `<system role="root">` or `<system/>`) instead of only escaping them.
 
 ### Changed
+- Contact `email` is now optional (`NULL` allowed), stored lowercase, and enforced case-insensitively unique only among non-deleted contacts (`uq_tenant_contact_email_active`, migration `0006`).
+- Unified interaction timelines on contacts and accounts now paginate with SQL keyset queries (`fetch_interaction_timeline_page`), and `cf_key` custom-field filters execute directly in PostgreSQL JSONB queries when possible.
 - Relicensed the project from PolyForm Noncommercial 1.0.0 to `AGPL-3.0-only`, with a separate commercial license available from the maintainer (`LICENSING.md`). Contribution terms in `CONTRIBUTING.md` now include the grant needed to offer contributions under both licenses.
 - Alembic is the only schema source. `database/schema.sql` was removed and Docker Compose runs a one-shot `migrate` service (`db_bootstrap` + `alembic upgrade head`) before the backend starts.
 - The AI copilot and BYOK vault are disabled by default behind `FEATURE_AI_COPILOT` / `NEXT_PUBLIC_FEATURE_AI_COPILOT`; `litellm` moved to the optional `requirements-ai.txt`.
@@ -26,6 +29,10 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 - Repository line endings are normalized to LF via `.gitattributes`.
 
 ### Added
+- Structured `error_code` taxonomy in every HTTP, domain, and validation JSON response (`exceptions.py`), translated on the frontend per user locale.
+- Teams CRUD (`/api/v1/teams`), user lifecycle administration (`/api/v1/users`), single-use SMTP email invitations (`/users/invite`, `/auth/accept-invite`), anti-enumeration password reset (`/auth/forgot-password`, `/auth/reset-password`), per-user `locale` preference (`es`/`en`), and `LAST_ADMIN_PROTECTED` protection (migration `0007`).
+- Lead lifecycle tracking (`contacts.lead_status` + `CHECK` constraints `ck_contacts_lead_status` / `ck_contacts_lifecycle_stage`, migration `0008`) and atomic `POST /api/v1/contacts/{id}/qualify` conversion into an opportunity deal, initial stage history, primary buying participant, and optional account.
+- Next.js same-origin BFF (`/api/auth/*`, `/api/bff/*`) storing rotated refresh tokens in `httpOnly` `SameSite=Lax` cookies at `Path=/`, Next.js `proxy.ts` server route guard, Zod schema contracts, TanStack Query v5 hooks, `next-intl` Spanish/English i18n, `/leads`, `/settings/team`, `/invite/accept`, `/forgot-password`, `/reset-password`, and modularized contact directory components.
 - `/health/live` and `/health/ready` probes; readiness returns 503 without PostgreSQL and `degraded` without Redis.
 - Migration `0003` adds `id DESC` to the interaction timeline indexes and default privileges for `crm_app`.
 - PostgreSQL schema invariant tests (ORM/schema parity, forced RLS on every tenant table, runtime role privileges) and an upgrade/downgrade round trip in CI.

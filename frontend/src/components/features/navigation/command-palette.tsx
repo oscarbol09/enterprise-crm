@@ -280,10 +280,10 @@ export function CommandPalette({
       id: `contact-${c.id}`,
       category: "Contactos",
       title: `${c.first_name} ${c.last_name}`,
-      subtitle: `${c.email}${c.job_title ? ` · ${c.job_title}` : ""}`,
+      subtitle: `${c.email ?? "Sin correo"}${c.job_title ? ` · ${c.job_title}` : ""}`,
       icon: Users,
       onSelect: () => {
-        onNavigate?.(`/contacts?q=${encodeURIComponent(c.email)}`);
+        onNavigate?.(`/contacts?q=${encodeURIComponent(c.email ?? `${c.first_name} ${c.last_name}`)}`);
         handleClose();
       },
     }));

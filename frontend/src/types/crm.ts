@@ -4,6 +4,9 @@ export interface UserInfo {
   email: string;
   full_name: string;
   role: "admin" | "sales_manager" | "sales_rep" | "readonly" | string;
+  team_id?: string | null;
+  locale?: "es" | "en" | string;
+  is_active?: boolean;
   tenant_name?: string | null;
   tenant_slug?: string | null;
 }
@@ -254,6 +257,8 @@ export interface CursorPaginatedTimeline {
   next_cursor?: string | null;
 }
 
+export type LeadStatus = "new" | "attempting" | "connected" | "qualified" | "unqualified";
+
 export interface Contact {
   id: string;
   tenant_id: string;
@@ -261,11 +266,13 @@ export interface Contact {
   owner_id: string;
   first_name: string;
   last_name: string;
-  email: string;
+  email?: string | null;
   phone?: string | null;
   job_title?: string | null;
   lead_score: number;
   lifecycle_stage: string;
+  lead_status?: LeadStatus | string;
+  source_channel?: string | null;
   metadata?: Record<string, unknown>;
   merged_into_id?: string | null;
   created_at: string;
@@ -275,21 +282,26 @@ export interface Contact {
 export interface ContactCreatePayload {
   first_name: string;
   last_name: string;
-  email: string;
+  email?: string | null;
   phone?: string;
   job_title?: string;
   account_id?: string;
   lifecycle_stage?: string;
+  lead_status?: LeadStatus;
+  source_channel?: string;
   metadata?: Record<string, unknown>;
 }
 
 export interface ContactUpdatePayload {
   first_name?: string;
   last_name?: string;
+  email?: string | null;
   phone?: string;
   job_title?: string;
   account_id?: string;
   lifecycle_stage?: string;
+  lead_status?: LeadStatus;
+  source_channel?: string;
   lead_score?: number;
   metadata?: Record<string, unknown>;
 }
@@ -556,4 +568,84 @@ export interface WinLossAnalytics {
   by_category: WinLossCategoryBucket[];
   by_competitor: WinLossNamedBucket[];
   by_missing_feature: WinLossNamedBucket[];
+}
+
+export interface Team {
+  id: string;
+  tenant_id: string;
+  name: string;
+  description?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TeamPayload {
+  name: string;
+  description?: string | null;
+}
+
+export interface UserInvitation {
+  id: string;
+  tenant_id: string;
+  email: string;
+  full_name: string;
+  role: string;
+  team_id?: string | null;
+  invited_by: string;
+  expires_at: string;
+  accepted_at?: string | null;
+  revoked_at?: string | null;
+  created_at: string;
+}
+
+export interface InviteUserPayload {
+  email: string;
+  full_name: string;
+  role: "admin" | "sales_manager" | "sales_rep" | "readonly";
+  team_id?: string | null;
+}
+
+export interface AcceptInvitePayload {
+  token: string;
+  password: string;
+  full_name?: string;
+  locale?: "es" | "en";
+}
+
+export interface UserUpdatePayload {
+  role?: "admin" | "sales_manager" | "sales_rep" | "readonly";
+  team_id?: string | null;
+  is_active?: boolean;
+  full_name?: string;
+  locale?: "es" | "en";
+}
+
+export interface ForgotPasswordPayload {
+  email: string;
+  tenant_slug?: string;
+}
+
+export interface ResetPasswordPayload {
+  token: string;
+  new_password: string;
+}
+
+export interface LeadQualifyPayload {
+  deal_title: string;
+  amount: number;
+  currency?: string;
+  exchange_rate_to_usd?: number;
+  stage_id?: string;
+  expected_close_date?: string;
+  source_channel?: string;
+  deal_metadata?: Record<string, unknown>;
+  account_id?: string;
+  account_name?: string;
+  account_industry?: string;
+}
+
+export interface LeadQualifyResponse {
+  contact: Contact;
+  deal: Deal;
+  account?: Account | null;
 }
