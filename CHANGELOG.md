@@ -16,6 +16,7 @@ All notable changes to Enterprise CRM are documented in this file following [Kee
 - A sales rep can only roll back CSV import batches they created; `admin` and `sales_manager` can still roll back any batch. A colleague's batch answers `404`.
 - `users.role` only accepts `admin`, `sales_manager`, `sales_rep` or `readonly` (constraint `ck_users_role`, migration `0005`), so an unknown role can no longer reach the permission checks.
 - Company affiliation endpoints (`/contacts/{id}/affiliations`, `/accounts/{id}/affiliations`) and `/ai/proposals` now enforce workspace `record_visibility_mode` (`owner_only` / `team`) consistently.
+- `sanitize_user_input_for_llm` now flags XML framing tags such as `</crm_interaction_content>` as suspicious, so `ai_audit_logs.is_safe_eval` is false for them, and strips tags with whitespace, attributes or a self-closing slash (for example `<system role="root">` or `<system/>`) instead of only escaping them.
 
 ### Changed
 - Contact `email` is now optional (`NULL` allowed), stored lowercase, and enforced case-insensitively unique only among non-deleted contacts (`uq_tenant_contact_email_active`, migration `0006`).
